@@ -19,6 +19,8 @@ autotests = false
 # the version when resolving the published crate. Kept in lockstep with
 # blockchain_ops's version (both bumped together by `cargo set-version`).
 blockchain_ops = { path = "../blockchain_ops", version = "0.10.1" }
+# the address-authority types `AlgoOps::auth_snapshot` fills in from the chain.
+blockchain_address_auth = { path = "../blockchain_address_auth", version = "0.10.1" }
 algonaut = "0.8.0"
 anyhow = "1"
 base64 = "0.21"

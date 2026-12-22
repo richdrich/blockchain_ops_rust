@@ -1897,6 +1897,57 @@ impl AlgoOps {
         })
     }
 
+    /// Reads whether `account_address` is rekeyed, for the address-authority rules
+    /// ([`blockchain_address_auth::AuthAddr`] and [`blockchain_address_auth::OwnKey`]).
+    ///
+    /// The snapshot's round is the last round before the account was read, so the state is at
+    /// least that fresh. The chain stores only a multisig's address, so a snapshot of an address
+    /// rekeyed to a multisig has no multisig account: a caller that knows it adds it with
+    /// [`AuthSnapshot::with_multisig`](blockchain_address_auth::AuthSnapshot::with_multisig). Two
+    /// algod reads (status, then the account); same unreachable-node and typed-error behaviour as
+    /// [`account_funds`](Self::account_funds).
+    pub fn auth_snapshot(
+        &self,
+        account_address: &str,
+    ) -> Result<blockchain_address_auth::AuthSnapshot> {
+        let client = self.algod_client()?;
+        let address = Self::parse_address(account_address)?;
+        let round = self.round()?;
+        let info = match self.algod_call(|| client.account(&address)) {
+            Ok(info) => info,
+            Err(e) if AlgoError::is_host_unreachable(&e) => {
+                return Err(AlgoError::unreachable("auth_snapshot", &e.to_string()).into());
+            }
+            Err(e) => {
+                return Err(AlgoError::contextualize(
+                    &format!("failed to fetch account information for {account_address}"),
+                    e,
+                ));
+            }
+        };
+        Ok(blockchain_address_auth::AuthSnapshot {
+            state: Self::auth_state_from(info.auth_addr.as_deref())?,
+            round,
+        })
+    }
+
+    /// The rekey state an account's `auth-addr` field describes: absent (or empty) means not
+    /// rekeyed. An `auth-addr` that isn't a valid address is an error, not "not rekeyed", so a
+    /// malformed response can't make an old key look valid.
+    pub fn auth_state_from(auth_addr: Option<&str>) -> Result<blockchain_address_auth::AuthState> {
+        match auth_addr {
+            None | Some("") => Ok(blockchain_address_auth::AuthState::NotRekeyed),
+            Some(text) => {
+                let auth_addr = blockchain_address_auth::Address::parse(text)
+                    .map_err(|e| anyhow!("invalid auth-addr {text}: {e}"))?;
+                Ok(blockchain_address_auth::AuthState::RekeyedTo {
+                    auth_addr,
+                    multisig: None,
+                })
+            }
+        }
+    }
+
     /// Returns the µALGO balance of any on-chain address (need not be the signer).
     pub fn microalgos_at(&self, account_address: &str) -> Result<u64> {
         let client = self.algod_client()?;

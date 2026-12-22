@@ -17,6 +17,8 @@ mod algod_reads;
 mod arc4_frame_args;
 #[path = "ops/asset_holding.rs"]
 mod asset_holding;
+#[path = "ops/auth_state.rs"]
+mod auth_state;
 #[path = "ops/block_header_seed.rs"]
 mod block_header_seed;
 #[path = "ops/call_app_with_accounts.rs"]

@@ -25,7 +25,7 @@ order:
 3. **Merges it** with `--admin` (the owner cannot self-approve a review gate, and
    the checks are already green). The push to `deployed` triggers
    [`deploy.yml`](.github/workflows/deploy.yml), which re-runs every gate, then
-   publishes `blockchain_ops`, `algo_ops`, `sw_identity_tls`, `sidewinder_ops`,
+   publishes `blockchain_address_auth`, `blockchain_ops`, `algo_ops`, `sw_identity_tls`, `sidewinder_ops`,
    `blockchain_keystore`, then `blockchain_account_vault` to crates.io via Trusted Publishing (OpenID Connect / OIDC — no stored registry
    token; each is published before the crates that depend on it), and tags the
    commit `vX.Y.Z`.
@@ -105,7 +105,19 @@ manual, after which continuous integration (CI) is token-free.
    publish step fails when it reaches `blockchain_keystore`, after the four crates
    before it have been published.
 
-2. **Configure Trusted Publishing** for each crate on crates.io — `blockchain_ops`,
+   **`blockchain_address_auth`** needs the same one-time bootstrap, and it is the
+   first crate the deploy job publishes: it depends on none of the other workspace
+   crates, and `algo_ops` depends on it. So publish it **before the next deploy**,
+   from the `master` commit that adds it:
+
+   ```
+   cargo publish -p blockchain_address_auth
+   ```
+
+   Until that is done and its Trusted Publisher is configured, the deploy job's
+   publish step fails at its first crate, before anything else is published.
+
+2. **Configure Trusted Publishing** for each crate on crates.io — `blockchain_address_auth`, `blockchain_ops`,
    `algo_ops`, `sw_identity_tls`, `sidewinder_ops`, `blockchain_keystore`, and `blockchain_account_vault` (crate → Settings → Trusted Publishing):
    GitHub repository `richdrich/blockchain_ops_rust`, workflow `deploy.yml`. After
    this the deploy job authenticates via OIDC and no registry token is ever stored.
