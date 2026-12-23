@@ -9,4 +9,5 @@
 
 pub mod blockchain_users;
 pub mod setup_localnet;
+pub mod test_signers;
 pub mod test_util;

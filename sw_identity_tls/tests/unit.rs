@@ -5,6 +5,9 @@
 #[allow(dead_code, unreachable_pub)]
 mod support;
 
+#[path = "certificate.rs"]
+mod certificate;
+
 #[path = "membership.rs"]
 mod membership;
 

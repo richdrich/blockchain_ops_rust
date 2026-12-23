@@ -10,7 +10,7 @@
 //! against a [`MembershipAuthority`] — never validating a certificate chain against a Certificate
 //! Authority (CA), and never calling a node/indexer.
 //!
-//! [`generate`] mints an identity-bound certificate and [`verify_identity_cert`] runs the offline check.
+//! [`generate`] (or [`generate_with_signer`], for a key behind a `Signer`) mints an identity-bound certificate and [`verify_identity_cert`] runs the offline check.
 //! The two ends of a mutual-TLS connection are assembled from separate modules so a build can take just
 //! the half it needs:
 //!
@@ -41,7 +41,7 @@ pub mod client;
 #[cfg(feature = "server")]
 pub mod server;
 
-pub use certificate::{IdentityCert, generate};
+pub use certificate::{IdentityCert, generate, generate_with_signer};
 pub use decoder::{MembershipDecoder, bit_decoder, key_set_decoder};
 pub use endpoint::EndpointRecord;
 pub use membership::{MembershipAuthority, Role, StaticMembership};

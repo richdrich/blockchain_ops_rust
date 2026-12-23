@@ -1,4 +1,5 @@
 use crate::error::AlgoError;
+use crate::signer::{self, PassphraseSigner, Signer};
 use algonaut::core::ToMsgPack;
 use anyhow::{Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose};
@@ -361,6 +362,11 @@ pub struct ScannedAccount {
     /// [`AlgoOps::local_state_for_account`] decodes them; empty when the app holds no local state for
     /// the account. Since the scan is app-scoped, an account only surfaces here while it is opted in.
     pub local_state: Vec<(String, String)>,
+    /// The account's `auth-addr`: the address that signs for it since it was rekeyed, or `None`
+    /// while it is not rekeyed. [`AlgoOps::auth_state_from`] turns it into an
+    /// [`AuthState`](blockchain_address_auth::AuthState).
+    #[serde(default)]
+    pub auth_addr: Option<String>,
 }
 
 /// Optional server-side narrowing for [`AlgoOps::fetch_transactions_cached`], so the incremental
@@ -573,17 +579,6 @@ struct PreparedScanFilter {
     app_id: Option<algonaut::core::AppId>,
 }
 
-/// Minimal key provider trait analogous to the Kotlin IKeyProvider interface.
-pub trait KeyProvider: Send + Sync {
-    fn get_id(&self) -> Option<String> {
-        None
-    }
-    fn get_private_key(&self) -> Option<String> {
-        None
-    }
-    fn save_private_key_object(&self, _address: &str, _passphrase: &str) {}
-}
-
 /// Which kind of request a retried call makes. It decides which HTTP statuses are retried and
 /// names the operation in warnings and errors, so an indexer failure is not reported as algod's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,6 +628,9 @@ pub struct AlgoOps {
     /// account). An app's creator never changes, so an entry never goes stale and has no expiry. Behind
     /// an `Arc<Mutex<_>>` so `Clone`d handles share one cache, like `rate_limiter`.
     app_creators: Arc<Mutex<HashMap<u64, String>>>,
+    /// The signer set by [`with_signer`](Self::with_signer). `None` signs with a
+    /// [`PassphraseSigner`] built from `passphrase` (see [`signer`](Self::signer)).
+    signer: Option<Arc<dyn Signer>>,
 }
 
 impl AlgoOps {
@@ -736,6 +734,7 @@ impl AlgoOps {
             daily_budget,
             timeout: None,
             app_creators: Arc::new(Mutex::new(HashMap::new())),
+            signer: None,
         };
 
         // If no address was provided but we have a passphrase, derive the address immediately.
@@ -748,6 +747,40 @@ impl AlgoOps {
         }
 
         ops
+    }
+
+    /// Sign with `signer` instead of a passphrase: a hardware key, a multisig member, or a key a
+    /// logic signature checks. If no address is set, the account is the signer's
+    /// [signing address](crate::signer::signing_address); set the address first when the account
+    /// is rekeyed to the signer. A builder-style method.
+    pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Result<Self> {
+        if self.address.is_none() {
+            self.address = Some(crate::signer::signing_address(signer.as_ref())?.to_string());
+        }
+        self.signer = Some(signer);
+        Ok(self)
+    }
+
+    /// The signer this account signs with: the one set by [`with_signer`](Self::with_signer),
+    /// else a [`PassphraseSigner`] for `passphrase`. Fails when there is neither.
+    pub fn signer(&self) -> Result<Arc<dyn Signer>> {
+        if let Some(signer) = &self.signer {
+            return Ok(Arc::clone(signer));
+        }
+        let passphrase = self
+            .passphrase
+            .as_ref()
+            .ok_or_else(|| anyhow!("This operation needs account access"))?;
+        Ok(Arc::new(PassphraseSigner::from_passphrase(passphrase)?))
+    }
+
+    /// Sign `transaction` with this account's [`signer`](Self::signer). See
+    /// [`crate::signer::sign_transaction`].
+    pub fn sign_transaction(
+        &self,
+        transaction: algonaut::transaction::Transaction,
+    ) -> Result<algonaut::transaction::SignedTransaction> {
+        signer::sign_transaction(self.signer()?.as_ref(), transaction)
     }
 
     /// Apply an outbound rate limit of at most `max` requests per `per` to every algod and
@@ -1270,15 +1303,10 @@ impl AlgoOps {
         byte_key_to_address(&pk_bytes)
     }
 
+    /// Sign `text` with this account's Ed25519 key, returning the base64 of the signature. Fails
+    /// for a signer with another scheme.
     pub fn sign(&self, text: &str) -> Result<String> {
-        use ed25519_dalek::{Signer, SigningKey};
-        let sk_bytes = self.private_key_bytes()?;
-        let sk_arr: [u8; 32] = sk_bytes
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let signing_key = SigningKey::from_bytes(&sk_arr);
-        let signature = signing_key.sign(text.as_bytes());
-        Ok(general_purpose::STANDARD.encode(signature.to_bytes()))
+        Ok(general_purpose::STANDARD.encode(self.sign_bytes(text.as_bytes())?))
     }
 
     /// Sign arbitrary bytes with this account's Ed25519 key, returning the raw 64-byte signature.
@@ -1289,14 +1317,23 @@ impl AlgoOps {
     /// tag). It is the form a Sidewinder canonical transaction body is signed with: the verifier
     /// re-encodes the same canonical body and checks the signature over those bytes directly, so any
     /// prefix here would make the signature fail to verify.
+    ///
+    /// Signs through [`AlgoOps::signer`]; fails for a signer with a scheme other than Ed25519 (use
+    /// [`AlgoOps::sign_typed`] for those).
     pub fn sign_bytes(&self, message: &[u8]) -> Result<[u8; 64]> {
-        use ed25519_dalek::{Signer, SigningKey};
-        let sk_bytes = self.private_key_bytes()?;
-        let sk_arr: [u8; 32] = sk_bytes
+        let signature = self.sign_typed(message)?;
+        if signature.scheme() != blockchain_address_auth::SigScheme::Ed25519 {
+            bail!("this signature must be Ed25519, not {}", signature.scheme());
+        }
+        signature
+            .as_bytes()
             .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let signing_key = SigningKey::from_bytes(&sk_arr);
-        Ok(signing_key.sign(message).to_bytes())
+            .map_err(|_| anyhow!("an Ed25519 signature is 64 bytes"))
+    }
+
+    /// Sign `message` as given with this account's signer, in whatever scheme its key uses.
+    pub fn sign_typed(&self, message: &[u8]) -> Result<blockchain_address_auth::TypedSignature> {
+        self.signer()?.sign(message)
     }
 
     /// Sign the canonical bingle-notify envelope with this account's key.
@@ -1322,7 +1359,6 @@ impl AlgoOps {
         nonce: &str,
         exp: i64,
     ) -> Result<String> {
-        use ed25519_dalek::{Signer, SigningKey};
         use sha2::{Digest, Sha256};
 
         // bodyHash: lowercase hex sha256 of the route-specific body.
@@ -1338,16 +1374,10 @@ impl AlgoOps {
             format!("bingle-notify:v1\n{route}\n{iss}\n{audience}\n{body_hash}\n{nonce}\n{exp}");
 
         // Algorand byte-signing: Ed25519(sk, "MX" || msg).
-        let sk_bytes = self.private_key_bytes()?;
-        let sk_arr: [u8; 32] = sk_bytes
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let signing_key = SigningKey::from_bytes(&sk_arr);
         let mut signed = Vec::with_capacity(2 + msg.len());
         signed.extend_from_slice(b"MX");
         signed.extend_from_slice(msg.as_bytes());
-        let signature = signing_key.sign(&signed);
-        Ok(general_purpose::STANDARD.encode(signature.to_bytes()))
+        Ok(general_purpose::STANDARD.encode(self.sign_bytes(&signed)?))
     }
 
     pub fn verify(&self, text: &str, sig_b64: &str) -> Result<bool> {
@@ -1628,7 +1658,7 @@ impl AlgoOps {
             bail!("amount must be positive");
         }
         // Require account access (private key) and valid addresses
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let from = self.require_address()?;
         let to = Self::parse_address(to_address)?; // invalid -> early error
 
@@ -1647,16 +1677,7 @@ impl AlgoOps {
             .build(&params)
             .map_err(|e| anyhow!("failed to build transaction: {e}"))?;
 
-        // Validate secret key length (32 bytes)
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-
-        // Sign using algonaut account helper
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -1683,7 +1704,7 @@ impl AlgoOps {
         }
 
         // Require account access and issuer address
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let issuer = self.require_address()?;
 
         // Algod client and suggested params
@@ -1703,13 +1724,7 @@ impl AlgoOps {
             .map_err(|e| anyhow!("failed to build asset create transaction: {e}"))?;
 
         // Sign
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset create transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -1750,7 +1765,7 @@ impl AlgoOps {
             bail!("units_in_issue must be > 0");
         }
 
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let issuer = self.require_address()?;
         let manager = Self::parse_address(manager_addr)?;
         let reserve = Self::parse_address(reserve_addr)?;
@@ -1771,13 +1786,7 @@ impl AlgoOps {
             .build(&params)
             .map_err(|e| anyhow!("failed to build asset create transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset create transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -1895,6 +1904,57 @@ impl AlgoOps {
             amount: info.amount,
             min_balance: info.min_balance,
         })
+    }
+
+    /// Reads whether `account_address` is rekeyed, for the address-authority rules
+    /// ([`blockchain_address_auth::AuthAddr`] and [`blockchain_address_auth::OwnKey`]).
+    ///
+    /// The snapshot's round is the last round before the account was read, so the state is at
+    /// least that fresh. The chain stores only a multisig's address, so a snapshot of an address
+    /// rekeyed to a multisig has no multisig account: a caller that knows it adds it with
+    /// [`AuthSnapshot::with_multisig`](blockchain_address_auth::AuthSnapshot::with_multisig). Two
+    /// algod reads (status, then the account); same unreachable-node and typed-error behaviour as
+    /// [`account_funds`](Self::account_funds).
+    pub fn auth_snapshot(
+        &self,
+        account_address: &str,
+    ) -> Result<blockchain_address_auth::AuthSnapshot> {
+        let client = self.algod_client()?;
+        let address = Self::parse_address(account_address)?;
+        let round = self.round()?;
+        let info = match self.algod_call(|| client.account(&address)) {
+            Ok(info) => info,
+            Err(e) if AlgoError::is_host_unreachable(&e) => {
+                return Err(AlgoError::unreachable("auth_snapshot", &e.to_string()).into());
+            }
+            Err(e) => {
+                return Err(AlgoError::contextualize(
+                    &format!("failed to fetch account information for {account_address}"),
+                    e,
+                ));
+            }
+        };
+        Ok(blockchain_address_auth::AuthSnapshot {
+            state: Self::auth_state_from(info.auth_addr.as_deref())?,
+            round,
+        })
+    }
+
+    /// The rekey state an account's `auth-addr` field describes: absent (or empty) means not
+    /// rekeyed. An `auth-addr` that isn't a valid address is an error, not "not rekeyed", so a
+    /// malformed response can't make an old key look valid.
+    pub fn auth_state_from(auth_addr: Option<&str>) -> Result<blockchain_address_auth::AuthState> {
+        match auth_addr {
+            None | Some("") => Ok(blockchain_address_auth::AuthState::NotRekeyed),
+            Some(text) => {
+                let auth_addr = blockchain_address_auth::AlgorandAddress::parse(text)
+                    .map_err(|e| anyhow!("invalid auth-addr {text}: {e}"))?;
+                Ok(blockchain_address_auth::AuthState::RekeyedTo {
+                    auth_addr,
+                    multisig: None,
+                })
+            }
+        }
     }
 
     /// Returns the µALGO balance of any on-chain address (need not be the signer).
@@ -2672,6 +2732,75 @@ impl AlgoOps {
         )
     }
 
+    /// [`AlgoOps::fetch_opted_in_accounts_cached`], also catching rekeys: use it when the entries
+    /// depend on [`ScannedAccount::auth_addr`].
+    ///
+    /// A rekey is a payment (or any other) transaction, not an application call, so the app-scoped
+    /// change discovery doesn't see it. An incremental refresh here also searches the transactions
+    /// that set `rekey-to` past the watermark, and re-reads their senders that are already in the
+    /// cache. Rekeys of other accounts are ignored: an account that opts in later is read in full
+    /// then. The new watermark is the lower of the two searches' rounds, so neither skips a round.
+    ///
+    /// Costs one more indexer search (more if it pages) per incremental refresh than
+    /// [`AlgoOps::fetch_opted_in_accounts_cached`]; the full scan and the freshness window are the
+    /// same.
+    pub fn fetch_opted_in_accounts_cached_watching_rekeys<T>(
+        &self,
+        app_id: u64,
+        cache: &Mutex<AccountScanCache<T>>,
+        mode: QueryMode,
+        cache_lifetime_secs: Option<u64>,
+        ingest: impl Fn(&ScannedAccount) -> Option<T>,
+    ) -> Result<()> {
+        if app_id == 0 {
+            bail!("app_id must be > 0");
+        }
+        let client = self.indexer_client()?;
+        let now = Self::now_unix_secs();
+        Self::fetch_opted_in_accounts_cached_watching_rekeys_with(
+            cache,
+            mode,
+            cache_lifetime_secs,
+            now,
+            ingest,
+            |next| self.fetch_account_page(&client, app_id, next),
+            |min_round, next| self.fetch_changed_addresses_page(&client, app_id, min_round, next),
+            |min_round, next| self.fetch_rekeyed_addresses_page(&client, min_round, next),
+            |address| self.lookup_opted_in_account(&client, app_id, address),
+        )
+    }
+
+    /// The network-free engine behind
+    /// [`AlgoOps::fetch_opted_in_accounts_cached_watching_rekeys`]: as
+    /// [`AlgoOps::fetch_opted_in_accounts_cached_with`], plus `fetch_rekeyed(min_round, next)`, which
+    /// pages the senders of transactions that set `rekey-to` past `min_round`. Exposed under
+    /// `test-support` so the engine is unit-tested with stubbed fetchers (no node).
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_opted_in_accounts_cached_watching_rekeys_with<T>(
+        cache: &Mutex<AccountScanCache<T>>,
+        mode: QueryMode,
+        cache_lifetime_secs: Option<u64>,
+        now: u64,
+        ingest: impl Fn(&ScannedAccount) -> Option<T>,
+        fetch_full_page: impl FnMut(Option<&str>) -> Result<AccountScanPage>,
+        fetch_changed: impl FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>,
+        mut fetch_rekeyed: impl FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>,
+        lookup_account: impl FnMut(&str) -> Result<Option<ScannedAccount>>,
+    ) -> Result<()> {
+        Self::scan_opted_in_accounts(
+            cache,
+            mode,
+            cache_lifetime_secs,
+            now,
+            ingest,
+            fetch_full_page,
+            fetch_changed,
+            Some(&mut fetch_rekeyed),
+            lookup_account,
+        )
+    }
+
     /// The network-free engine behind [`AlgoOps::fetch_opted_in_accounts_cached`]: the caching /
     /// freshness / watermark / revisit logic, with the three network operations injected and the
     /// wall-clock as `now`. `fetch_full_page(next)` pages a full scan; `fetch_changed(min_round, next)`
@@ -2685,8 +2814,36 @@ impl AlgoOps {
         cache_lifetime_secs: Option<u64>,
         now: u64,
         ingest: impl Fn(&ScannedAccount) -> Option<T>,
+        fetch_full_page: impl FnMut(Option<&str>) -> Result<AccountScanPage>,
+        fetch_changed: impl FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>,
+        lookup_account: impl FnMut(&str) -> Result<Option<ScannedAccount>>,
+    ) -> Result<()> {
+        Self::scan_opted_in_accounts(
+            cache,
+            mode,
+            cache_lifetime_secs,
+            now,
+            ingest,
+            fetch_full_page,
+            fetch_changed,
+            None,
+            lookup_account,
+        )
+    }
+
+    /// The shared engine: [`AlgoOps::fetch_opted_in_accounts_cached_with`] when `fetch_rekeyed` is
+    /// `None`, [`AlgoOps::fetch_opted_in_accounts_cached_watching_rekeys_with`] when it is set.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::type_complexity)]
+    fn scan_opted_in_accounts<T>(
+        cache: &Mutex<AccountScanCache<T>>,
+        mode: QueryMode,
+        cache_lifetime_secs: Option<u64>,
+        now: u64,
+        ingest: impl Fn(&ScannedAccount) -> Option<T>,
         mut fetch_full_page: impl FnMut(Option<&str>) -> Result<AccountScanPage>,
         mut fetch_changed: impl FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>,
+        fetch_rekeyed: Option<&mut dyn FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>>,
         mut lookup_account: impl FnMut(&str) -> Result<Option<ScannedAccount>>,
     ) -> Result<()> {
         let mut cache = cache
@@ -2784,6 +2941,34 @@ impl AlgoOps {
                         Some(token) => next = Some(token),
                         None => break,
                     }
+                }
+                // Rekeys are not app calls, so a rekey-watching refresh searches them separately
+                // and re-reads the rekeyed accounts it already holds. The two searches finish at
+                // different rounds; keeping the lower one means the next refresh re-covers the gap
+                // rather than skipping it.
+                if let Some(fetch_rekeyed) = fetch_rekeyed {
+                    let mut rekey_watermark = cache.last_round;
+                    let mut rekeyed: Vec<String> = Vec::new();
+                    let mut next: Option<String> = None;
+                    loop {
+                        let page = fetch_rekeyed(min_round, next.as_deref())?;
+                        rekey_watermark = rekey_watermark.max(page.current_round);
+                        rekeyed.extend(page.addresses);
+                        match page.next_token {
+                            Some(token) => next = Some(token),
+                            None => break,
+                        }
+                    }
+                    if !rekeyed.is_empty() {
+                        let held: HashSet<&str> =
+                            cache.entries.iter().map(|(a, _)| a.as_str()).collect();
+                        for addr in rekeyed {
+                            if held.contains(addr.as_str()) && seen.insert(addr.clone()) {
+                                changed.push(addr);
+                            }
+                        }
+                    }
+                    watermark = watermark.min(rekey_watermark);
                 }
                 // Re-read each changed account: upsert its refreshed entry, or remove it when the
                 // account has opted out (`None`) or the caller's `ingest` now rejects it.
@@ -2929,6 +3114,82 @@ impl AlgoOps {
         })
     }
 
+    /// Fetch one page of the rekey search: `search_for_transactions` for transactions that set
+    /// `rekey-to`, from the `min_round` watermark floor, collecting the accounts they rekeyed (see
+    /// [`AlgoOps::collect_rekeyed_addresses`]). Not app-scoped: the indexer has no filter that
+    /// narrows rekeys to an application's accounts, so the engine drops the ones it doesn't hold.
+    /// Surfaces `AlgoError::HostUnreachable` when the indexer is down.
+    fn fetch_rekeyed_addresses_page(
+        &self,
+        client: &algonaut::Indexer,
+        min_round: u64,
+        next: Option<&str>,
+    ) -> Result<ChangedAddressesPage> {
+        let resp = match self.indexer_call(|| {
+            client.search_for_transactions(
+                None,            // limit — the indexer default page size
+                next,            // next (pagination token)
+                None,            // note_prefix
+                None,            // tx_type
+                None,            // sig_type
+                None,            // transaction_id
+                None,            // round
+                Some(min_round), // min_round — the incremental watermark floor
+                None,            // max_round
+                None,            // asset_id
+                None,            // before_time
+                None,            // after_time
+                None,            // currency_greater_than
+                None,            // currency_less_than
+                None,            // address
+                None,            // address_role
+                None,            // exclude_close_to
+                Some(true),      // rekey_to — only transactions that set it
+                None,            // application_id
+            )
+        }) {
+            Ok(v) => v,
+            Err(e) if AlgoError::is_host_unreachable(&e) => {
+                return Err(
+                    AlgoError::unreachable("search_for_transactions", &e.to_string()).into(),
+                );
+            }
+            Err(e) => return Err(e),
+        };
+
+        let mut addresses = Vec::new();
+        for txn in &resp.transactions {
+            Self::collect_rekeyed_addresses(txn, &mut addresses);
+        }
+        let next_token = match resp.next_token {
+            Some(token) if !token.is_empty() => Some(token),
+            _ => None,
+        };
+        Ok(ChangedAddressesPage {
+            addresses,
+            next_token,
+            current_round: resp.current_round,
+        })
+    }
+
+    /// Append to `out` the sender of `txn` if it sets `rekey-to`, and likewise for its inner
+    /// transactions (an application account can be rekeyed by an inner transaction). The sender is
+    /// the account whose `auth-addr` the rekey changed.
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn collect_rekeyed_addresses(
+        txn: &algonaut::model::indexer::Transaction,
+        out: &mut Vec<String>,
+    ) {
+        if txn.rekey_to.as_deref().is_some_and(|to| !to.is_empty()) {
+            out.push(txn.sender.clone());
+        }
+        if let Some(inner_txns) = &txn.inner_txns {
+            for inner in inner_txns {
+                Self::collect_rekeyed_addresses(inner, out);
+            }
+        }
+    }
+
     /// Append every address a transaction touched to `out`: the sender, any accounts referenced by an
     /// application-call transaction (so an admin app-call that sets *another* account's local-state bit
     /// — that account is a foreign account, not the sender — is still discovered), and, recursively,
@@ -2991,6 +3252,7 @@ impl AlgoOps {
             Some(local_state) => Ok(Some(ScannedAccount {
                 address: acct.address,
                 local_state,
+                auth_addr: acct.auth_addr,
             })),
             None => Ok(None),
         }
@@ -3006,9 +3268,14 @@ impl AlgoOps {
             .unwrap_or_default()
             .to_string();
         let local_state = Self::decode_app_local_state(account_json, app_id).unwrap_or_default();
+        let auth_addr = account_json
+            .get("auth-addr")
+            .and_then(|x| x.as_str())
+            .map(str::to_string);
         ScannedAccount {
             address,
             local_state,
+            auth_addr,
         }
     }
 
@@ -3078,14 +3345,8 @@ impl AlgoOps {
         .map_err(|e| anyhow!("failed to build asset config transaction: {e}"))?;
 
         // Sign and submit
-        let sk = self.private_key_bytes()?;
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signer = self.signer()?;
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset config transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3118,7 +3379,7 @@ impl AlgoOps {
             .map_err(|e| anyhow!("invalid reserve address: {e}"))?;
 
         // We must sign as the asset manager/creator
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let signer_addr = self.require_address()?;
 
         // Verify the caller is the asset creator by querying asset information
@@ -3174,13 +3435,7 @@ impl AlgoOps {
         algo_log!("[change_asset_reserve_address] tx: {:#?}", tx);
 
         // Sign and submit
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset config transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3239,7 +3494,7 @@ impl AlgoOps {
         }
 
         // Validate env and addresses
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let from = self.require_address()?;
         let to = Self::parse_address(to_address)?;
 
@@ -3262,13 +3517,7 @@ impl AlgoOps {
         algo_log!("[send_asset] tx: {:#?}", tx);
 
         // Sign and submit
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset transfer transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3287,7 +3536,7 @@ impl AlgoOps {
             bail!("asset_id must be > 0");
         }
         // Ensure we have account access
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let addr = self.require_address()?;
 
         let client = self.algod_client()?;
@@ -3306,13 +3555,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build asset opt-in transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset opt-in transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3673,7 +3916,7 @@ impl AlgoOps {
             bail!("clear_state_program must not be empty");
         }
         // Ensure we have account access
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let sender = self.require_address()?;
 
         // Build programs and derive the state schema from the ARC-56 app spec (state/schema)
@@ -3752,13 +3995,7 @@ impl AlgoOps {
             .map_err(|e| anyhow!("failed to build app create transaction: {e}"))?;
 
         // Sign and submit
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app create transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3820,7 +4057,7 @@ impl AlgoOps {
         if clear_state_program.is_empty() {
             bail!("clear_state_program must not be empty");
         }
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let sender = self.require_address()?;
 
         let approval = algonaut::core::CompiledTeal(approval_program.to_vec());
@@ -3863,13 +4100,7 @@ impl AlgoOps {
             .build(&params)
             .map_err(|e| anyhow!("failed to build app update transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app update transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3987,16 +4218,10 @@ impl AlgoOps {
         &self,
         tx: algonaut::transaction::transaction::Transaction,
     ) -> Result<(String, Vec<Vec<u8>>)> {
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let client = self.algod_client()?;
         // Sign, submit, wait
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app call transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4166,7 +4391,7 @@ impl AlgoOps {
         }
 
         let sender = self.require_address()?;
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
 
         let client = self.algod_client()?;
         let params = self
@@ -4181,13 +4406,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build app opt-in transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app opt-in transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4204,7 +4423,7 @@ impl AlgoOps {
             bail!("app_id must be > 0");
         }
         let sender = self.require_address()?;
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
 
         let client = self.algod_client()?;
         let params = self
@@ -4219,13 +4438,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build app clear transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app clear transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4242,7 +4455,7 @@ impl AlgoOps {
             bail!("app_id must be > 0");
         }
         let sender = self.require_address()?;
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
 
         let client = self.algod_client()?;
         let params = self
@@ -4257,13 +4470,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build app close-out transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app close-out transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4280,7 +4487,7 @@ impl AlgoOps {
             bail!("app_id must be > 0");
         }
         let sender = self.require_address()?;
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
 
         let client = self.algod_client()?;
         let params = self
@@ -4295,13 +4502,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build app delete transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app delete transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4572,11 +4773,7 @@ impl<'a> TransactionGroupBuilder<'a> {
         }
 
         let ops = self.ops;
-        let sk = ops.private_key_bytes()?;
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
+        let signer = ops.signer()?;
         let sender = ops.require_address()?;
         let client = ops.algod_client()?;
         let params = ops
@@ -4640,12 +4837,10 @@ impl<'a> TransactionGroupBuilder<'a> {
         let group = algonaut::transaction::group::TransactionGroup::try_from(txns)
             .map_err(|e| anyhow!("failed to assign group id: {e}"))?;
 
-        // Sign every leg with the ops account.
-        let account = algonaut::transaction::account::Account::from_seed(seed);
+        // Sign every leg with the ops account's signer.
         let mut signed: Vec<algonaut::transaction::SignedTransaction> = Vec::new();
         for tx in group.into_transactions() {
-            let stx = account
-                .sign(tx)
+            let stx = signer::sign_transaction(signer.as_ref(), tx)
                 .map_err(|e| anyhow!("failed to sign grouped transaction: {e}"))?;
             signed.push(stx);
         }
