@@ -19,6 +19,10 @@ pub use ops::{
     address_to_byte_key, byte_key_to_address,
 };
 
+/// The address-authority crate [`AlgoOps::auth_snapshot`] returns types from, re-exported so a
+/// caller uses the same version.
+pub use blockchain_address_auth;
+
 // The token bucket and daily-budget limiters are internal types, re-exported only under
 // `test-support` so their pure logic can be unit-tested with injected clocks (like `is_retryable`).
 #[cfg(feature = "test-support")]
