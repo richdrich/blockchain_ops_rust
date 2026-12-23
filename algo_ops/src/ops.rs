@@ -1,4 +1,5 @@
 use crate::error::AlgoError;
+use crate::signer::{self, PassphraseSigner, Signer};
 use algonaut::core::ToMsgPack;
 use anyhow::{Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose};
@@ -638,6 +639,9 @@ pub struct AlgoOps {
     /// account). An app's creator never changes, so an entry never goes stale and has no expiry. Behind
     /// an `Arc<Mutex<_>>` so `Clone`d handles share one cache, like `rate_limiter`.
     app_creators: Arc<Mutex<HashMap<u64, String>>>,
+    /// The signer set by [`with_signer`](Self::with_signer). `None` signs with a
+    /// [`PassphraseSigner`] built from `passphrase` (see [`signer`](Self::signer)).
+    signer: Option<Arc<dyn Signer>>,
 }
 
 impl AlgoOps {
@@ -741,6 +745,7 @@ impl AlgoOps {
             daily_budget,
             timeout: None,
             app_creators: Arc::new(Mutex::new(HashMap::new())),
+            signer: None,
         };
 
         // If no address was provided but we have a passphrase, derive the address immediately.
@@ -753,6 +758,40 @@ impl AlgoOps {
         }
 
         ops
+    }
+
+    /// Sign with `signer` instead of a passphrase: a hardware key, a multisig member, or a key a
+    /// logic signature checks. If no address is set, the account is the signer's
+    /// [signing address](crate::signer::signing_address); set the address first when the account
+    /// is rekeyed to the signer. A builder-style method.
+    pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Result<Self> {
+        if self.address.is_none() {
+            self.address = Some(crate::signer::signing_address(signer.as_ref())?.to_string());
+        }
+        self.signer = Some(signer);
+        Ok(self)
+    }
+
+    /// The signer this account signs with: the one set by [`with_signer`](Self::with_signer),
+    /// else a [`PassphraseSigner`] for `passphrase`. Fails when there is neither.
+    pub fn signer(&self) -> Result<Arc<dyn Signer>> {
+        if let Some(signer) = &self.signer {
+            return Ok(Arc::clone(signer));
+        }
+        let passphrase = self
+            .passphrase
+            .as_ref()
+            .ok_or_else(|| anyhow!("This operation needs account access"))?;
+        Ok(Arc::new(PassphraseSigner::from_passphrase(passphrase)?))
+    }
+
+    /// Sign `transaction` with this account's [`signer`](Self::signer). See
+    /// [`crate::signer::sign_transaction`].
+    pub fn sign_transaction(
+        &self,
+        transaction: algonaut::transaction::Transaction,
+    ) -> Result<algonaut::transaction::SignedTransaction> {
+        signer::sign_transaction(self.signer()?.as_ref(), transaction)
     }
 
     /// Apply an outbound rate limit of at most `max` requests per `per` to every algod and
@@ -1275,15 +1314,10 @@ impl AlgoOps {
         byte_key_to_address(&pk_bytes)
     }
 
+    /// Sign `text` with this account's Ed25519 key, returning the base64 of the signature. Fails
+    /// for a signer with another scheme.
     pub fn sign(&self, text: &str) -> Result<String> {
-        use ed25519_dalek::{Signer, SigningKey};
-        let sk_bytes = self.private_key_bytes()?;
-        let sk_arr: [u8; 32] = sk_bytes
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let signing_key = SigningKey::from_bytes(&sk_arr);
-        let signature = signing_key.sign(text.as_bytes());
-        Ok(general_purpose::STANDARD.encode(signature.to_bytes()))
+        Ok(general_purpose::STANDARD.encode(self.sign_bytes(text.as_bytes())?))
     }
 
     /// Sign arbitrary bytes with this account's Ed25519 key, returning the raw 64-byte signature.
@@ -1294,14 +1328,23 @@ impl AlgoOps {
     /// tag). It is the form a Sidewinder canonical transaction body is signed with: the verifier
     /// re-encodes the same canonical body and checks the signature over those bytes directly, so any
     /// prefix here would make the signature fail to verify.
+    ///
+    /// Signs through [`AlgoOps::signer`]; fails for a signer with a scheme other than Ed25519 (use
+    /// [`AlgoOps::sign_typed`] for those).
     pub fn sign_bytes(&self, message: &[u8]) -> Result<[u8; 64]> {
-        use ed25519_dalek::{Signer, SigningKey};
-        let sk_bytes = self.private_key_bytes()?;
-        let sk_arr: [u8; 32] = sk_bytes
+        let signature = self.sign_typed(message)?;
+        if signature.scheme() != blockchain_address_auth::SigScheme::Ed25519 {
+            bail!("this signature must be Ed25519, not {}", signature.scheme());
+        }
+        signature
+            .as_bytes()
             .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let signing_key = SigningKey::from_bytes(&sk_arr);
-        Ok(signing_key.sign(message).to_bytes())
+            .map_err(|_| anyhow!("an Ed25519 signature is 64 bytes"))
+    }
+
+    /// Sign `message` as given with this account's signer, in whatever scheme its key uses.
+    pub fn sign_typed(&self, message: &[u8]) -> Result<blockchain_address_auth::TypedSignature> {
+        self.signer()?.sign(message)
     }
 
     /// Sign the canonical bingle-notify envelope with this account's key.
@@ -1327,7 +1370,6 @@ impl AlgoOps {
         nonce: &str,
         exp: i64,
     ) -> Result<String> {
-        use ed25519_dalek::{Signer, SigningKey};
         use sha2::{Digest, Sha256};
 
         // bodyHash: lowercase hex sha256 of the route-specific body.
@@ -1343,16 +1385,10 @@ impl AlgoOps {
             format!("bingle-notify:v1\n{route}\n{iss}\n{audience}\n{body_hash}\n{nonce}\n{exp}");
 
         // Algorand byte-signing: Ed25519(sk, "MX" || msg).
-        let sk_bytes = self.private_key_bytes()?;
-        let sk_arr: [u8; 32] = sk_bytes
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let signing_key = SigningKey::from_bytes(&sk_arr);
         let mut signed = Vec::with_capacity(2 + msg.len());
         signed.extend_from_slice(b"MX");
         signed.extend_from_slice(msg.as_bytes());
-        let signature = signing_key.sign(&signed);
-        Ok(general_purpose::STANDARD.encode(signature.to_bytes()))
+        Ok(general_purpose::STANDARD.encode(self.sign_bytes(&signed)?))
     }
 
     pub fn verify(&self, text: &str, sig_b64: &str) -> Result<bool> {
@@ -1633,7 +1669,7 @@ impl AlgoOps {
             bail!("amount must be positive");
         }
         // Require account access (private key) and valid addresses
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let from = self.require_address()?;
         let to = Self::parse_address(to_address)?; // invalid -> early error
 
@@ -1652,16 +1688,7 @@ impl AlgoOps {
             .build(&params)
             .map_err(|e| anyhow!("failed to build transaction: {e}"))?;
 
-        // Validate secret key length (32 bytes)
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-
-        // Sign using algonaut account helper
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -1688,7 +1715,7 @@ impl AlgoOps {
         }
 
         // Require account access and issuer address
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let issuer = self.require_address()?;
 
         // Algod client and suggested params
@@ -1708,13 +1735,7 @@ impl AlgoOps {
             .map_err(|e| anyhow!("failed to build asset create transaction: {e}"))?;
 
         // Sign
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset create transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -1755,7 +1776,7 @@ impl AlgoOps {
             bail!("units_in_issue must be > 0");
         }
 
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let issuer = self.require_address()?;
         let manager = Self::parse_address(manager_addr)?;
         let reserve = Self::parse_address(reserve_addr)?;
@@ -1776,13 +1797,7 @@ impl AlgoOps {
             .build(&params)
             .map_err(|e| anyhow!("failed to build asset create transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset create transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3341,14 +3356,8 @@ impl AlgoOps {
         .map_err(|e| anyhow!("failed to build asset config transaction: {e}"))?;
 
         // Sign and submit
-        let sk = self.private_key_bytes()?;
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signer = self.signer()?;
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset config transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3381,7 +3390,7 @@ impl AlgoOps {
             .map_err(|e| anyhow!("invalid reserve address: {e}"))?;
 
         // We must sign as the asset manager/creator
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let signer_addr = self.require_address()?;
 
         // Verify the caller is the asset creator by querying asset information
@@ -3437,13 +3446,7 @@ impl AlgoOps {
         algo_log!("[change_asset_reserve_address] tx: {:#?}", tx);
 
         // Sign and submit
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset config transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3502,7 +3505,7 @@ impl AlgoOps {
         }
 
         // Validate env and addresses
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let from = self.require_address()?;
         let to = Self::parse_address(to_address)?;
 
@@ -3525,13 +3528,7 @@ impl AlgoOps {
         algo_log!("[send_asset] tx: {:#?}", tx);
 
         // Sign and submit
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset transfer transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3550,7 +3547,7 @@ impl AlgoOps {
             bail!("asset_id must be > 0");
         }
         // Ensure we have account access
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let addr = self.require_address()?;
 
         let client = self.algod_client()?;
@@ -3569,13 +3566,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build asset opt-in transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign asset opt-in transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -3936,7 +3927,7 @@ impl AlgoOps {
             bail!("clear_state_program must not be empty");
         }
         // Ensure we have account access
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let sender = self.require_address()?;
 
         // Build programs and derive the state schema from the ARC-56 app spec (state/schema)
@@ -4015,13 +4006,7 @@ impl AlgoOps {
             .map_err(|e| anyhow!("failed to build app create transaction: {e}"))?;
 
         // Sign and submit
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app create transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4083,7 +4068,7 @@ impl AlgoOps {
         if clear_state_program.is_empty() {
             bail!("clear_state_program must not be empty");
         }
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let sender = self.require_address()?;
 
         let approval = algonaut::core::CompiledTeal(approval_program.to_vec());
@@ -4126,13 +4111,7 @@ impl AlgoOps {
             .build(&params)
             .map_err(|e| anyhow!("failed to build app update transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app update transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4250,16 +4229,10 @@ impl AlgoOps {
         &self,
         tx: algonaut::transaction::transaction::Transaction,
     ) -> Result<(String, Vec<Vec<u8>>)> {
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
         let client = self.algod_client()?;
         // Sign, submit, wait
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app call transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4429,7 +4402,7 @@ impl AlgoOps {
         }
 
         let sender = self.require_address()?;
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
 
         let client = self.algod_client()?;
         let params = self
@@ -4444,13 +4417,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build app opt-in transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app opt-in transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4467,7 +4434,7 @@ impl AlgoOps {
             bail!("app_id must be > 0");
         }
         let sender = self.require_address()?;
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
 
         let client = self.algod_client()?;
         let params = self
@@ -4482,13 +4449,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build app clear transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app clear transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4505,7 +4466,7 @@ impl AlgoOps {
             bail!("app_id must be > 0");
         }
         let sender = self.require_address()?;
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
 
         let client = self.algod_client()?;
         let params = self
@@ -4520,13 +4481,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build app close-out transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app close-out transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4543,7 +4498,7 @@ impl AlgoOps {
             bail!("app_id must be > 0");
         }
         let sender = self.require_address()?;
-        let sk = self.private_key_bytes()?;
+        let signer = self.signer()?;
 
         let client = self.algod_client()?;
         let params = self
@@ -4558,13 +4513,7 @@ impl AlgoOps {
         .build(&params)
         .map_err(|e| anyhow!("failed to build app delete transaction: {e}"))?;
 
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
-        let account = algonaut::transaction::account::Account::from_seed(seed);
-        let signed_tx = account
-            .sign(tx)
+        let signed_tx = signer::sign_transaction(signer.as_ref(), tx)
             .map_err(|e| anyhow!("failed to sign app delete transaction: {e}"))?;
         let signed = signed_tx
             .to_msg_pack()
@@ -4835,11 +4784,7 @@ impl<'a> TransactionGroupBuilder<'a> {
         }
 
         let ops = self.ops;
-        let sk = ops.private_key_bytes()?;
-        let seed: [u8; 32] = sk
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow!("Secret key must be 32 bytes"))?;
+        let signer = ops.signer()?;
         let sender = ops.require_address()?;
         let client = ops.algod_client()?;
         let params = ops
@@ -4903,12 +4848,10 @@ impl<'a> TransactionGroupBuilder<'a> {
         let group = algonaut::transaction::group::TransactionGroup::try_from(txns)
             .map_err(|e| anyhow!("failed to assign group id: {e}"))?;
 
-        // Sign every leg with the ops account.
-        let account = algonaut::transaction::account::Account::from_seed(seed);
+        // Sign every leg with the ops account's signer.
         let mut signed: Vec<algonaut::transaction::SignedTransaction> = Vec::new();
         for tx in group.into_transactions() {
-            let stx = account
-                .sign(tx)
+            let stx = signer::sign_transaction(signer.as_ref(), tx)
                 .map_err(|e| anyhow!("failed to sign grouped transaction: {e}"))?;
             signed.push(stx);
         }
