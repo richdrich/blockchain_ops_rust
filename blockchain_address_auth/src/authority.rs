@@ -124,6 +124,27 @@ impl MemoryAuthStates {
         }
     }
 
+    /// Replaces the whole store with `snapshots`, in one step: an address not among them is
+    /// forgotten. Where the store already holds a snapshot read at a later round than the
+    /// replacement for the same address, the later one is kept, as with [`MemoryAuthStates::insert`],
+    /// along with its age; every other snapshot's age starts afresh.
+    pub fn replace_all(
+        &self,
+        snapshots: impl IntoIterator<Item = (AlgorandAddress, AuthSnapshot)>,
+    ) {
+        let recorded = (self.clock)();
+        let mut states = self.states.write().expect("auth state lock poisoned");
+        let mut replacement: HashMap<AlgorandAddress, Held> = HashMap::new();
+        for (address, snapshot) in snapshots {
+            let newest = match states.remove(&address) {
+                Some(held) if held.snapshot.round > snapshot.round => held,
+                _ => Held { snapshot, recorded },
+            };
+            replacement.insert(address, newest);
+        }
+        *states = replacement;
+    }
+
     /// Forgets `address`.
     pub fn remove(&self, address: &AlgorandAddress) {
         self.states

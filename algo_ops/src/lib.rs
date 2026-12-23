@@ -7,9 +7,11 @@
 #[macro_use]
 mod logging;
 
+mod auth_state_scan;
 pub mod error;
 mod ops;
 
+pub use auth_state_scan::AuthStateScan;
 pub use error::AlgoError;
 pub use ops::{
     AccountScanCache, AccountScanPage, AlgoAccountFunds, AlgoChainConfig, AlgoOps,

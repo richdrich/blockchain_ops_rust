@@ -361,6 +361,11 @@ pub struct ScannedAccount {
     /// [`AlgoOps::local_state_for_account`] decodes them; empty when the app holds no local state for
     /// the account. Since the scan is app-scoped, an account only surfaces here while it is opted in.
     pub local_state: Vec<(String, String)>,
+    /// The account's `auth-addr`: the address that signs for it since it was rekeyed, or `None`
+    /// while it is not rekeyed. [`AlgoOps::auth_state_from`] turns it into an
+    /// [`AuthState`](blockchain_address_auth::AuthState).
+    #[serde(default)]
+    pub auth_addr: Option<String>,
 }
 
 /// Optional server-side narrowing for [`AlgoOps::fetch_transactions_cached`], so the incremental
@@ -2723,6 +2728,75 @@ impl AlgoOps {
         )
     }
 
+    /// [`AlgoOps::fetch_opted_in_accounts_cached`], also catching rekeys: use it when the entries
+    /// depend on [`ScannedAccount::auth_addr`].
+    ///
+    /// A rekey is a payment (or any other) transaction, not an application call, so the app-scoped
+    /// change discovery doesn't see it. An incremental refresh here also searches the transactions
+    /// that set `rekey-to` past the watermark, and re-reads their senders that are already in the
+    /// cache. Rekeys of other accounts are ignored: an account that opts in later is read in full
+    /// then. The new watermark is the lower of the two searches' rounds, so neither skips a round.
+    ///
+    /// Costs one more indexer search (more if it pages) per incremental refresh than
+    /// [`AlgoOps::fetch_opted_in_accounts_cached`]; the full scan and the freshness window are the
+    /// same.
+    pub fn fetch_opted_in_accounts_cached_watching_rekeys<T>(
+        &self,
+        app_id: u64,
+        cache: &Mutex<AccountScanCache<T>>,
+        mode: QueryMode,
+        cache_lifetime_secs: Option<u64>,
+        ingest: impl Fn(&ScannedAccount) -> Option<T>,
+    ) -> Result<()> {
+        if app_id == 0 {
+            bail!("app_id must be > 0");
+        }
+        let client = self.indexer_client()?;
+        let now = Self::now_unix_secs();
+        Self::fetch_opted_in_accounts_cached_watching_rekeys_with(
+            cache,
+            mode,
+            cache_lifetime_secs,
+            now,
+            ingest,
+            |next| self.fetch_account_page(&client, app_id, next),
+            |min_round, next| self.fetch_changed_addresses_page(&client, app_id, min_round, next),
+            |min_round, next| self.fetch_rekeyed_addresses_page(&client, min_round, next),
+            |address| self.lookup_opted_in_account(&client, app_id, address),
+        )
+    }
+
+    /// The network-free engine behind
+    /// [`AlgoOps::fetch_opted_in_accounts_cached_watching_rekeys`]: as
+    /// [`AlgoOps::fetch_opted_in_accounts_cached_with`], plus `fetch_rekeyed(min_round, next)`, which
+    /// pages the senders of transactions that set `rekey-to` past `min_round`. Exposed under
+    /// `test-support` so the engine is unit-tested with stubbed fetchers (no node).
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fetch_opted_in_accounts_cached_watching_rekeys_with<T>(
+        cache: &Mutex<AccountScanCache<T>>,
+        mode: QueryMode,
+        cache_lifetime_secs: Option<u64>,
+        now: u64,
+        ingest: impl Fn(&ScannedAccount) -> Option<T>,
+        fetch_full_page: impl FnMut(Option<&str>) -> Result<AccountScanPage>,
+        fetch_changed: impl FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>,
+        mut fetch_rekeyed: impl FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>,
+        lookup_account: impl FnMut(&str) -> Result<Option<ScannedAccount>>,
+    ) -> Result<()> {
+        Self::scan_opted_in_accounts(
+            cache,
+            mode,
+            cache_lifetime_secs,
+            now,
+            ingest,
+            fetch_full_page,
+            fetch_changed,
+            Some(&mut fetch_rekeyed),
+            lookup_account,
+        )
+    }
+
     /// The network-free engine behind [`AlgoOps::fetch_opted_in_accounts_cached`]: the caching /
     /// freshness / watermark / revisit logic, with the three network operations injected and the
     /// wall-clock as `now`. `fetch_full_page(next)` pages a full scan; `fetch_changed(min_round, next)`
@@ -2736,8 +2810,36 @@ impl AlgoOps {
         cache_lifetime_secs: Option<u64>,
         now: u64,
         ingest: impl Fn(&ScannedAccount) -> Option<T>,
+        fetch_full_page: impl FnMut(Option<&str>) -> Result<AccountScanPage>,
+        fetch_changed: impl FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>,
+        lookup_account: impl FnMut(&str) -> Result<Option<ScannedAccount>>,
+    ) -> Result<()> {
+        Self::scan_opted_in_accounts(
+            cache,
+            mode,
+            cache_lifetime_secs,
+            now,
+            ingest,
+            fetch_full_page,
+            fetch_changed,
+            None,
+            lookup_account,
+        )
+    }
+
+    /// The shared engine: [`AlgoOps::fetch_opted_in_accounts_cached_with`] when `fetch_rekeyed` is
+    /// `None`, [`AlgoOps::fetch_opted_in_accounts_cached_watching_rekeys_with`] when it is set.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::type_complexity)]
+    fn scan_opted_in_accounts<T>(
+        cache: &Mutex<AccountScanCache<T>>,
+        mode: QueryMode,
+        cache_lifetime_secs: Option<u64>,
+        now: u64,
+        ingest: impl Fn(&ScannedAccount) -> Option<T>,
         mut fetch_full_page: impl FnMut(Option<&str>) -> Result<AccountScanPage>,
         mut fetch_changed: impl FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>,
+        fetch_rekeyed: Option<&mut dyn FnMut(u64, Option<&str>) -> Result<ChangedAddressesPage>>,
         mut lookup_account: impl FnMut(&str) -> Result<Option<ScannedAccount>>,
     ) -> Result<()> {
         let mut cache = cache
@@ -2835,6 +2937,34 @@ impl AlgoOps {
                         Some(token) => next = Some(token),
                         None => break,
                     }
+                }
+                // Rekeys are not app calls, so a rekey-watching refresh searches them separately
+                // and re-reads the rekeyed accounts it already holds. The two searches finish at
+                // different rounds; keeping the lower one means the next refresh re-covers the gap
+                // rather than skipping it.
+                if let Some(fetch_rekeyed) = fetch_rekeyed {
+                    let mut rekey_watermark = cache.last_round;
+                    let mut rekeyed: Vec<String> = Vec::new();
+                    let mut next: Option<String> = None;
+                    loop {
+                        let page = fetch_rekeyed(min_round, next.as_deref())?;
+                        rekey_watermark = rekey_watermark.max(page.current_round);
+                        rekeyed.extend(page.addresses);
+                        match page.next_token {
+                            Some(token) => next = Some(token),
+                            None => break,
+                        }
+                    }
+                    if !rekeyed.is_empty() {
+                        let held: HashSet<&str> =
+                            cache.entries.iter().map(|(a, _)| a.as_str()).collect();
+                        for addr in rekeyed {
+                            if held.contains(addr.as_str()) && seen.insert(addr.clone()) {
+                                changed.push(addr);
+                            }
+                        }
+                    }
+                    watermark = watermark.min(rekey_watermark);
                 }
                 // Re-read each changed account: upsert its refreshed entry, or remove it when the
                 // account has opted out (`None`) or the caller's `ingest` now rejects it.
@@ -2980,6 +3110,82 @@ impl AlgoOps {
         })
     }
 
+    /// Fetch one page of the rekey search: `search_for_transactions` for transactions that set
+    /// `rekey-to`, from the `min_round` watermark floor, collecting the accounts they rekeyed (see
+    /// [`AlgoOps::collect_rekeyed_addresses`]). Not app-scoped: the indexer has no filter that
+    /// narrows rekeys to an application's accounts, so the engine drops the ones it doesn't hold.
+    /// Surfaces `AlgoError::HostUnreachable` when the indexer is down.
+    fn fetch_rekeyed_addresses_page(
+        &self,
+        client: &algonaut::Indexer,
+        min_round: u64,
+        next: Option<&str>,
+    ) -> Result<ChangedAddressesPage> {
+        let resp = match self.indexer_call(|| {
+            client.search_for_transactions(
+                None,            // limit — the indexer default page size
+                next,            // next (pagination token)
+                None,            // note_prefix
+                None,            // tx_type
+                None,            // sig_type
+                None,            // transaction_id
+                None,            // round
+                Some(min_round), // min_round — the incremental watermark floor
+                None,            // max_round
+                None,            // asset_id
+                None,            // before_time
+                None,            // after_time
+                None,            // currency_greater_than
+                None,            // currency_less_than
+                None,            // address
+                None,            // address_role
+                None,            // exclude_close_to
+                Some(true),      // rekey_to — only transactions that set it
+                None,            // application_id
+            )
+        }) {
+            Ok(v) => v,
+            Err(e) if AlgoError::is_host_unreachable(&e) => {
+                return Err(
+                    AlgoError::unreachable("search_for_transactions", &e.to_string()).into(),
+                );
+            }
+            Err(e) => return Err(e),
+        };
+
+        let mut addresses = Vec::new();
+        for txn in &resp.transactions {
+            Self::collect_rekeyed_addresses(txn, &mut addresses);
+        }
+        let next_token = match resp.next_token {
+            Some(token) if !token.is_empty() => Some(token),
+            _ => None,
+        };
+        Ok(ChangedAddressesPage {
+            addresses,
+            next_token,
+            current_round: resp.current_round,
+        })
+    }
+
+    /// Append to `out` the sender of `txn` if it sets `rekey-to`, and likewise for its inner
+    /// transactions (an application account can be rekeyed by an inner transaction). The sender is
+    /// the account whose `auth-addr` the rekey changed.
+    #[cfg_attr(feature = "test-support", visibility::make(pub))]
+    pub(crate) fn collect_rekeyed_addresses(
+        txn: &algonaut::model::indexer::Transaction,
+        out: &mut Vec<String>,
+    ) {
+        if txn.rekey_to.as_deref().is_some_and(|to| !to.is_empty()) {
+            out.push(txn.sender.clone());
+        }
+        if let Some(inner_txns) = &txn.inner_txns {
+            for inner in inner_txns {
+                Self::collect_rekeyed_addresses(inner, out);
+            }
+        }
+    }
+
     /// Append every address a transaction touched to `out`: the sender, any accounts referenced by an
     /// application-call transaction (so an admin app-call that sets *another* account's local-state bit
     /// — that account is a foreign account, not the sender — is still discovered), and, recursively,
@@ -3042,6 +3248,7 @@ impl AlgoOps {
             Some(local_state) => Ok(Some(ScannedAccount {
                 address: acct.address,
                 local_state,
+                auth_addr: acct.auth_addr,
             })),
             None => Ok(None),
         }
@@ -3057,9 +3264,14 @@ impl AlgoOps {
             .unwrap_or_default()
             .to_string();
         let local_state = Self::decode_app_local_state(account_json, app_id).unwrap_or_default();
+        let auth_addr = account_json
+            .get("auth-addr")
+            .and_then(|x| x.as_str())
+            .map(str::to_string);
         ScannedAccount {
             address,
             local_state,
+            auth_addr,
         }
     }
 

@@ -9,6 +9,9 @@
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "auth_state_scan/auth_state_scan_localnet.rs"]
+mod auth_state_scan_localnet;
+
 #[path = "ops/account_balance_localnet.rs"]
 mod account_balance_localnet;
 #[path = "ops/algod_reads_localnet.rs"]
