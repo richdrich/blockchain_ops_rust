@@ -55,6 +55,8 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 # The submit/confirm integration test acts as a consumer that builds and signs
 # its own transaction with its own SDK, then submits the raw bytes via algo_ops.
 algonaut = "0.8.0"
+# A P-256 test signer, to sign through a logic signature that checks P-256.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 # Self dev-dependency so this crate's own `tests/` (separate crates that see only
 # the public API) build with `test-support` on — keeping a bare `cargo test`
 # working without extra flags.

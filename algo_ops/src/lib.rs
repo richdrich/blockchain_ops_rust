@@ -10,6 +10,7 @@ mod logging;
 mod auth_state_scan;
 pub mod error;
 mod ops;
+pub mod signer;
 
 pub use auth_state_scan::AuthStateScan;
 pub use error::AlgoError;
@@ -20,6 +21,7 @@ pub use ops::{
     ScannedTxn, TransactionGroupBuilder, TxnScanCache, TxnScanFilter, TxnScanPage,
     address_to_byte_key, byte_key_to_address,
 };
+pub use signer::{PassphraseSigner, Signer, TxnAuthorization};
 
 /// The address-authority crate [`AlgoOps::auth_snapshot`] returns types from, re-exported so a
 /// caller uses the same version.

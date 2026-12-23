@@ -11,6 +11,8 @@ mod support;
 
 #[path = "auth_state_scan/auth_state_scan_localnet.rs"]
 mod auth_state_scan_localnet;
+#[path = "signer/signer_localnet.rs"]
+mod signer_localnet;
 
 #[path = "ops/account_balance_localnet.rs"]
 mod account_balance_localnet;

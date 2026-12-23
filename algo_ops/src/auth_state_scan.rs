@@ -2,7 +2,7 @@
 //! accounts opted into one application.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use blockchain_address_auth::{AlgorandAddress, AuthSnapshot, AuthState, Clock, MemoryAuthStates};
@@ -55,12 +55,12 @@ impl AuthStateScan {
         {
             bail!("max_age ({max_age:?}) must exceed cache_lifetime_secs ({lifetime} s)");
         }
-        Ok(AuthStateScan {
+        Ok(Self::with_clock(
             app_id,
             cache_lifetime_secs,
-            cache: Mutex::new(AccountScanCache::new()),
-            states: Arc::new(MemoryAuthStates::new(max_age)),
-        })
+            max_age,
+            Arc::new(Instant::now),
+        ))
     }
 
     /// As [`AuthStateScan::new`], with the store aging snapshots by `clock`. Exposed under

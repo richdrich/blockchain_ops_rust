@@ -9,6 +9,8 @@ mod support;
 
 #[path = "auth_state_scan/auth_state_scan.rs"]
 mod auth_state_scan;
+#[path = "signer/signer.rs"]
+mod signer;
 
 #[path = "ops/account_balance.rs"]
 mod account_balance;

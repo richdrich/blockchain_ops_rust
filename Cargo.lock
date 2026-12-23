@@ -64,6 +64,7 @@ dependencies = [
  "blockchain_ops",
  "data-encoding",
  "ed25519-dalek",
+ "p256",
  "rand_core 0.6.4",
  "reqwest",
  "serde",
