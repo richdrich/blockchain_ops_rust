@@ -13,7 +13,7 @@ use crate::support_keys::{ed25519_address, ed25519_key, ed25519_sign};
 const MESSAGE: &[u8] = b"post to the mailbox";
 
 fn states(state: AuthState) -> Arc<MemoryAuthStates> {
-    let states = Arc::new(MemoryAuthStates::new());
+    let states = Arc::new(MemoryAuthStates::new(std::time::Duration::from_secs(3600)));
     states.insert(ed25519_address(1), AuthSnapshot { state, round: 7 });
     states
 }

@@ -71,7 +71,7 @@ fn sign(account: &Account, message: &[u8]) -> TypedSignature {
 
 /// The Algorand rules over a store holding `address`'s snapshot from the chain.
 fn rules_for(ops: &AlgoOps, address: &AlgorandAddress) -> Authorities {
-    let states = Arc::new(MemoryAuthStates::new());
+    let states = Arc::new(MemoryAuthStates::new(std::time::Duration::from_secs(3600)));
     let snapshot = ops
         .auth_snapshot(&address.to_string())
         .expect("auth_snapshot on localnet");
@@ -157,7 +157,7 @@ fn after_a_rekey_to_a_one_of_two_multisig_either_member_signs() {
         .auth_snapshot(&address.to_string())
         .unwrap()
         .with_multisig(multisig.clone());
-    let states = Arc::new(MemoryAuthStates::new());
+    let states = Arc::new(MemoryAuthStates::new(std::time::Duration::from_secs(3600)));
     states.insert(address, snapshot);
     let rules = Authorities::algorand(states);
 

@@ -14,7 +14,7 @@ This crate makes the check in two steps:
 
 `verify_for_address` does both, and returns which rule allowed the key and the round of the state it read.
 
-Nothing here reads the chain. Rules read snapshots from an `AuthStates` cache the caller keeps current (`MemoryAuthStates` is provided), so the check is in-memory work, fit for hot paths such as transaction admission. `algo_ops`'s `AlgoOps::auth_snapshot` reads a snapshot from algod.
+Nothing here reads the chain. Rules read snapshots from an `AuthStates` cache the caller keeps current (`MemoryAuthStates` is provided), so the check is in-memory work, fit for hot paths such as transaction admission. `MemoryAuthStates` snapshots expire after a set age, so a caller that stops reaching the chain refuses keys rather than trusting a stale state. `algo_ops`'s `AlgoOps::auth_snapshot` reads a snapshot from algod.
 
 ## Schemes
 
@@ -33,9 +33,10 @@ Typed keys and signatures share one binary form, `scheme:u16 | len:u16 | bytes` 
 
 ```rust
 use std::sync::Arc;
+use std::time::Duration;
 use blockchain_address_auth::{Authorities, MemoryAuthStates, verify_for_address};
 
-let states = Arc::new(MemoryAuthStates::new());
+let states = Arc::new(MemoryAuthStates::new(Duration::from_secs(60)));
 // keep `states` current: states.insert(address, ops.auth_snapshot(&address.to_string())?);
 let rules = Authorities::algorand(states.clone());
 // let authorisation = verify_for_address(&address, message, &signer, &signature, &rules)?;

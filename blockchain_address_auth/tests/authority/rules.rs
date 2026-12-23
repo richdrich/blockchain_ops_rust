@@ -12,7 +12,7 @@ use crate::support_keys::{ed25519_address, ed25519_key, p256_key};
 const ROUND: u64 = 42;
 
 fn states_with(state: AuthState) -> Arc<MemoryAuthStates> {
-    let states = Arc::new(MemoryAuthStates::new());
+    let states = Arc::new(MemoryAuthStates::new(std::time::Duration::from_secs(3600)));
     states.insert(
         ed25519_address(1),
         AuthSnapshot {
@@ -69,7 +69,9 @@ fn own_key_is_refused_once_rekeyed() {
 
 #[test]
 fn own_key_is_refused_with_no_snapshot() {
-    let rule = OwnKey::new(Arc::new(MemoryAuthStates::new()));
+    let rule = OwnKey::new(Arc::new(MemoryAuthStates::new(
+        std::time::Duration::from_secs(3600),
+    )));
     assert_eq!(
         rule.decide(&ed25519_address(1), &ed25519_key(1)),
         Decision::Deny(DenyReason::StateUnknown)
@@ -109,7 +111,9 @@ fn auth_addr_abstains_when_not_rekeyed_or_unknown() {
         rule.decide(&ed25519_address(1), &ed25519_key(1)),
         Decision::Abstain
     );
-    let unknown = AuthAddr::new(Arc::new(MemoryAuthStates::new()));
+    let unknown = AuthAddr::new(Arc::new(MemoryAuthStates::new(
+        std::time::Duration::from_secs(3600),
+    )));
     assert_eq!(
         unknown.decide(&ed25519_address(1), &ed25519_key(2)),
         Decision::Abstain
@@ -120,7 +124,7 @@ fn auth_addr_abstains_when_not_rekeyed_or_unknown() {
 fn auth_addr_allows_a_member_of_a_one_of_n_multisig() {
     let account = multisig(1);
     let auth_addr = account.address();
-    let states = Arc::new(MemoryAuthStates::new());
+    let states = Arc::new(MemoryAuthStates::new(std::time::Duration::from_secs(3600)));
     states.insert(
         ed25519_address(1),
         AuthSnapshot {
@@ -146,7 +150,7 @@ fn auth_addr_allows_a_member_of_a_one_of_n_multisig() {
 fn auth_addr_refuses_one_member_of_a_higher_threshold_multisig() {
     let account = multisig(2);
     let auth_addr = account.address();
-    let states = Arc::new(MemoryAuthStates::new());
+    let states = Arc::new(MemoryAuthStates::new(std::time::Duration::from_secs(3600)));
     states.insert(
         ed25519_address(1),
         AuthSnapshot {

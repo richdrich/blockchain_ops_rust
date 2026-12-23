@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use crate::address::{AlgorandAddress, AlgorandMultisigAccount};
 use crate::key::TypedPublicKey;
@@ -57,26 +58,68 @@ pub trait AuthStates: Send + Sync {
     fn snapshot(&self, address: &AlgorandAddress) -> Option<AuthSnapshot>;
 }
 
+/// The clock a [`MemoryAuthStates`] ages its snapshots by.
+pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// A snapshot and when it was recorded.
+#[derive(Debug, Clone)]
+struct Held {
+    snapshot: AuthSnapshot,
+    recorded: Instant,
+}
+
 /// An [`AuthStates`] held in memory, filled by the caller.
-#[derive(Debug, Default)]
+///
+/// Every snapshot expires `max_age` after it was recorded: from then on the store answers `None`
+/// for its address, so the rules refuse it ([`DenyReason::StateUnknown`]) until the caller
+/// records a newer one. This bounds how long a rekey can go unnoticed when the caller can't
+/// reach the chain: refreshes that keep failing make the store refuse, rather than keep trusting
+/// the last state it saw. Set `max_age` a little above the caller's refresh interval.
 pub struct MemoryAuthStates {
-    states: RwLock<HashMap<AlgorandAddress, AuthSnapshot>>,
+    states: RwLock<HashMap<AlgorandAddress, Held>>,
+    max_age: Duration,
+    clock: Clock,
+}
+
+impl fmt::Debug for MemoryAuthStates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemoryAuthStates")
+            .field("len", &self.len())
+            .field("max_age", &self.max_age)
+            .finish()
+    }
 }
 
 impl MemoryAuthStates {
-    /// An empty store.
-    pub fn new() -> Self {
-        Self::default()
+    /// An empty store whose snapshots expire `max_age` after they are recorded.
+    pub fn new(max_age: Duration) -> Self {
+        Self::with_clock(max_age, Arc::new(Instant::now))
     }
 
-    /// Records `snapshot` for `address`, replacing any older one. A snapshot read at an earlier
-    /// round than the one held is ignored, so out-of-order refreshes can't roll the state back.
+    /// As [`MemoryAuthStates::new`], aging snapshots by `clock` (for tests).
+    pub fn with_clock(max_age: Duration, clock: Clock) -> Self {
+        Self {
+            states: RwLock::new(HashMap::new()),
+            max_age,
+            clock,
+        }
+    }
+
+    /// How long a snapshot is trusted after it is recorded.
+    pub fn max_age(&self) -> Duration {
+        self.max_age
+    }
+
+    /// Records `snapshot` for `address`, replacing any older one, and starts its age afresh. A
+    /// snapshot read at an earlier round than the one held is ignored, so out-of-order refreshes
+    /// can't roll the state back.
     pub fn insert(&self, address: AlgorandAddress, snapshot: AuthSnapshot) {
+        let recorded = (self.clock)();
         let mut states = self.states.write().expect("auth state lock poisoned");
         match states.get(&address) {
-            Some(held) if held.round > snapshot.round => {}
+            Some(held) if held.snapshot.round > snapshot.round => {}
             _ => {
-                states.insert(address, snapshot);
+                states.insert(address, Held { snapshot, recorded });
             }
         }
     }
@@ -96,12 +139,15 @@ impl MemoryAuthStates {
 }
 
 impl AuthStates for MemoryAuthStates {
+    /// The snapshot for `address`, or `None` if none is held or it has expired.
     fn snapshot(&self, address: &AlgorandAddress) -> Option<AuthSnapshot> {
-        self.states
-            .read()
-            .expect("auth state lock poisoned")
-            .get(address)
-            .cloned()
+        let now = (self.clock)();
+        let states = self.states.read().expect("auth state lock poisoned");
+        let held = states.get(address)?;
+        if now.saturating_duration_since(held.recorded) > self.max_age {
+            return None;
+        }
+        Some(held.snapshot.clone())
     }
 }
 

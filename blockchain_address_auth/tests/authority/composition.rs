@@ -33,7 +33,7 @@ impl AddressAuthority for DeviceList {
 }
 
 fn not_rekeyed_states() -> Arc<MemoryAuthStates> {
-    let states = Arc::new(MemoryAuthStates::new());
+    let states = Arc::new(MemoryAuthStates::new(std::time::Duration::from_secs(3600)));
     states.insert(
         ed25519_address(1),
         AuthSnapshot {

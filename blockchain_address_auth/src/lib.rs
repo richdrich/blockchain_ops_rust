@@ -49,7 +49,7 @@ mod wire;
 pub use address::{AlgorandAddress, AlgorandMultisigAccount};
 pub use authority::{
     AddressAuthority, AuthAddr, AuthRule, AuthSnapshot, AuthState, AuthStates, Authorisation,
-    Authorities, Decision, DenyReason, MemoryAuthStates, OwnKey,
+    Authorities, Clock, Decision, DenyReason, MemoryAuthStates, OwnKey,
 };
 pub use error::{Error, VerifyError};
 pub use key::TypedPublicKey;
