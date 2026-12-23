@@ -1,6 +1,6 @@
 //! Deterministic test keys and signing helpers.
 
-use blockchain_address_auth::{Address, TypedPublicKey, TypedSignature};
+use blockchain_address_auth::{AlgorandAddress, TypedPublicKey, TypedSignature};
 use ed25519_dalek::Signer as _;
 
 /// An Ed25519 signing key from a one-byte seed pattern.
@@ -14,8 +14,8 @@ pub fn ed25519_key(seed: u8) -> TypedPublicKey {
 }
 
 /// The Algorand address of [`ed25519_signing`]`(seed)`.
-pub fn ed25519_address(seed: u8) -> Address {
-    Address::from_bytes(ed25519_signing(seed).verifying_key().to_bytes())
+pub fn ed25519_address(seed: u8) -> AlgorandAddress {
+    AlgorandAddress::from_bytes(ed25519_signing(seed).verifying_key().to_bytes())
 }
 
 /// An Ed25519 signature over `message` by [`ed25519_signing`]`(seed)`.

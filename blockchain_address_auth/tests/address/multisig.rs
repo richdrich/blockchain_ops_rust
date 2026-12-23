@@ -1,6 +1,6 @@
 //! Multisig accounts, checked against Algorand's own address derivation.
 
-use blockchain_address_auth::{Error, MultisigAccount};
+use blockchain_address_auth::{AlgorandMultisigAccount, Error};
 
 use crate::support_keys::ed25519_address;
 
@@ -13,7 +13,7 @@ fn member_keys() -> Vec<[u8; 32]> {
 #[test]
 fn address_matches_algorand() {
     for threshold in 1..=3 {
-        let ours = MultisigAccount::new(1, threshold, member_keys()).unwrap();
+        let ours = AlgorandMultisigAccount::new(1, threshold, member_keys()).unwrap();
         let members: Vec<algonaut_core::Address> = member_keys()
             .into_iter()
             .map(algonaut_core::Address::new)
@@ -25,36 +25,36 @@ fn address_matches_algorand() {
 
 #[test]
 fn key_order_is_part_of_the_address() {
-    let forward = MultisigAccount::new(1, 1, member_keys()).unwrap();
+    let forward = AlgorandMultisigAccount::new(1, 1, member_keys()).unwrap();
     let mut reversed_keys = member_keys();
     reversed_keys.reverse();
-    let reversed = MultisigAccount::new(1, 1, reversed_keys).unwrap();
+    let reversed = AlgorandMultisigAccount::new(1, 1, reversed_keys).unwrap();
     assert_ne!(forward.address(), reversed.address());
 }
 
 #[test]
 fn invalid_parameters_are_refused() {
     assert!(matches!(
-        MultisigAccount::new(2, 1, member_keys()),
+        AlgorandMultisigAccount::new(2, 1, member_keys()),
         Err(Error::InvalidMultisig(_))
     ));
     assert!(matches!(
-        MultisigAccount::new(1, 0, member_keys()),
+        AlgorandMultisigAccount::new(1, 0, member_keys()),
         Err(Error::InvalidMultisig(_))
     ));
     assert!(matches!(
-        MultisigAccount::new(1, 4, member_keys()),
+        AlgorandMultisigAccount::new(1, 4, member_keys()),
         Err(Error::InvalidMultisig(_))
     ));
     assert!(matches!(
-        MultisigAccount::new(1, 1, Vec::new()),
+        AlgorandMultisigAccount::new(1, 1, Vec::new()),
         Err(Error::InvalidMultisig(_))
     ));
 }
 
 #[test]
 fn membership() {
-    let account = MultisigAccount::new(1, 1, member_keys()).unwrap();
+    let account = AlgorandMultisigAccount::new(1, 1, member_keys()).unwrap();
     assert!(account.contains(ed25519_address(2).as_bytes()));
     assert!(!account.contains(ed25519_address(9).as_bytes()));
 }

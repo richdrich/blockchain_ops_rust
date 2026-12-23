@@ -46,7 +46,7 @@ pub mod verify;
 
 mod wire;
 
-pub use address::{Address, MultisigAccount};
+pub use address::{AlgorandAddress, AlgorandMultisigAccount};
 pub use authority::{
     AddressAuthority, AuthAddr, AuthRule, AuthSnapshot, AuthState, AuthStates, Authorisation,
     Authorities, Decision, DenyReason, MemoryAuthStates, OwnKey,

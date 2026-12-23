@@ -24,17 +24,15 @@ ed25519-dalek = "2"
 # ECDSA over P-256 with SHA-256: the scheme hardware keys (Secure Enclave,
 # StrongBox, TPM) use.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
-# SHA-512/256: Algorand's address checksum and multisig address hash.
-sha2 = "0.10"
-# base32 for the Algorand address string form.
-data-encoding = "2"
+# Algorand's address string form (base32 with checksum) and multisig address
+# hash. Pure Rust with no network or runtime dependencies.
+algonaut_core = "0.8.0"
+algonaut_crypto = "0.8.0"
 serde = { version = "1", optional = true }
 base64 = { version = "0.22", optional = true }
 
 [dev-dependencies]
 blockchain_address_auth = { path = ".", features = ["serde"] }
-# cross-checks of the address and multisig address encodings against Algorand's own.
-algonaut_core = "0.8.0"
 serde_json = "1"
 
 [lints]

@@ -1938,7 +1938,7 @@ impl AlgoOps {
         match auth_addr {
             None | Some("") => Ok(blockchain_address_auth::AuthState::NotRekeyed),
             Some(text) => {
-                let auth_addr = blockchain_address_auth::Address::parse(text)
+                let auth_addr = blockchain_address_auth::AlgorandAddress::parse(text)
                     .map_err(|e| anyhow!("invalid auth-addr {text}: {e}"))?;
                 Ok(blockchain_address_auth::AuthState::RekeyedTo {
                     auth_addr,

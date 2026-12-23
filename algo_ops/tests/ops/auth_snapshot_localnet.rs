@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use algo_ops::AlgoOps;
 use algo_ops::blockchain_address_auth::{
-    Address, AuthRule, AuthState, Authorities, DenyReason, MemoryAuthStates, MultisigAccount,
-    TypedPublicKey, TypedSignature, VerifyError, verify_for_address,
+    AlgorandAddress, AlgorandMultisigAccount, AuthRule, AuthState, Authorities, DenyReason,
+    MemoryAuthStates, TypedPublicKey, TypedSignature, VerifyError, verify_for_address,
 };
 use algonaut::core::ToMsgPack as _;
 use algonaut::transaction::account::Account;
@@ -34,7 +34,7 @@ fn funded_account(funder: &AlgoOps) -> Account {
 }
 
 /// Rekeys `account` to `auth_addr`, with a zero payment to itself, and waits for it to confirm.
-fn rekey(account: &Account, auth_addr: &Address) {
+fn rekey(account: &Account, auth_addr: &AlgorandAddress) {
     let ops = AlgoOps::new_for_algorand(None, None, Some(localnet_config()));
     let client = ops.algod_client().unwrap();
     let params = ops.algod_call(|| client.suggested_params()).unwrap();
@@ -57,8 +57,8 @@ fn key_of(account: &Account) -> TypedPublicKey {
     TypedPublicKey::ed25519(account.address().0).unwrap()
 }
 
-fn address_of(account: &Account) -> Address {
-    Address::from_bytes(account.address().0)
+fn address_of(account: &Account) -> AlgorandAddress {
+    AlgorandAddress::from_bytes(account.address().0)
 }
 
 /// A plain Ed25519 signature over `message` with the account's key. (algonaut's `generate_sig`
@@ -70,7 +70,7 @@ fn sign(account: &Account, message: &[u8]) -> TypedSignature {
 }
 
 /// The Algorand rules over a store holding `address`'s snapshot from the chain.
-fn rules_for(ops: &AlgoOps, address: &Address) -> Authorities {
+fn rules_for(ops: &AlgoOps, address: &AlgorandAddress) -> Authorities {
     let states = Arc::new(MemoryAuthStates::new());
     let snapshot = ops
         .auth_snapshot(&address.to_string())
@@ -148,7 +148,8 @@ fn after_a_rekey_to_a_one_of_two_multisig_either_member_signs() {
     let account = funded_account(&funder);
     let first = Account::generate();
     let second = Account::generate();
-    let multisig = MultisigAccount::new(1, 1, vec![first.address().0, second.address().0]).unwrap();
+    let multisig =
+        AlgorandMultisigAccount::new(1, 1, vec![first.address().0, second.address().0]).unwrap();
     let address = address_of(&account);
     rekey(&account, &multisig.address());
 

@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use blockchain_address_auth::{
-    AddressAuthority, AuthAddr, AuthRule, AuthSnapshot, AuthState, Authorisation, Decision,
-    DenyReason, MemoryAuthStates, MultisigAccount, OwnKey,
+    AddressAuthority, AlgorandMultisigAccount, AuthAddr, AuthRule, AuthSnapshot, AuthState,
+    Authorisation, Decision, DenyReason, MemoryAuthStates, OwnKey,
 };
 
 use crate::support_keys::{ed25519_address, ed25519_key, p256_key};
@@ -23,15 +23,15 @@ fn states_with(state: AuthState) -> Arc<MemoryAuthStates> {
     states
 }
 
-fn rekeyed_to(seed: u8, multisig: Option<MultisigAccount>) -> AuthState {
+fn rekeyed_to(seed: u8, multisig: Option<AlgorandMultisigAccount>) -> AuthState {
     AuthState::RekeyedTo {
         auth_addr: ed25519_address(seed),
         multisig,
     }
 }
 
-fn multisig(threshold: u8) -> MultisigAccount {
-    MultisigAccount::new(
+fn multisig(threshold: u8) -> AlgorandMultisigAccount {
+    AlgorandMultisigAccount::new(
         1,
         threshold,
         vec![

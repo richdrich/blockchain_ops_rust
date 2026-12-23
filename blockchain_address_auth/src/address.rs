@@ -1,30 +1,23 @@
-//! Algorand addresses and multisig accounts.
+//! Algorand addresses and multisig accounts. The string form and the multisig address hash come
+//! from `algonaut_core`; these types add the key handling the rules need.
 
 use std::fmt;
 use std::str::FromStr;
-
-use sha2::{Digest, Sha512_256};
 
 use crate::error::Error;
 use crate::key::TypedPublicKey;
 
 /// Length of an address in bytes.
 pub const ADDRESS_LEN: usize = 32;
-/// Length of the checksum on the end of an address string's decoded bytes.
-const CHECKSUM_LEN: usize = 4;
-/// Length of an address in its string form.
-const ADDRESS_STRING_LEN: usize = 58;
-/// The domain prefix Algorand hashes a multisig account's parameters under.
-const MULTISIG_PREFIX: &[u8] = b"MultisigAddr";
 
 /// An Algorand address: 32 bytes, written as 58 base32 characters with a checksum.
 ///
 /// For an account that hasn't been rekeyed, the bytes are its Ed25519 public key. A multisig
-/// account's address is a hash of its parameters ([`MultisigAccount::address`]).
+/// account's address is a hash of its parameters ([`AlgorandMultisigAccount::address`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Address([u8; ADDRESS_LEN]);
+pub struct AlgorandAddress([u8; ADDRESS_LEN]);
 
-impl Address {
+impl AlgorandAddress {
     /// The address with these 32 bytes.
     pub const fn from_bytes(bytes: [u8; ADDRESS_LEN]) -> Self {
         Self(bytes)
@@ -43,48 +36,25 @@ impl Address {
 
     /// Parses the 58-character string form, checking its checksum.
     pub fn parse(text: &str) -> Result<Self, Error> {
-        if text.len() != ADDRESS_STRING_LEN {
-            return Err(Error::InvalidAddress("an address is 58 characters"));
-        }
-        let decoded = data_encoding::BASE32_NOPAD
-            .decode(text.as_bytes())
-            .map_err(|_| Error::InvalidAddress("not base32"))?;
-        if decoded.len() != ADDRESS_LEN + CHECKSUM_LEN {
-            return Err(Error::InvalidAddress("wrong decoded length"));
-        }
-        let mut bytes = [0u8; ADDRESS_LEN];
-        bytes.copy_from_slice(&decoded[..ADDRESS_LEN]);
-        if decoded[ADDRESS_LEN..] != checksum(&bytes) {
-            return Err(Error::InvalidAddress("bad checksum"));
-        }
-        Ok(Self(bytes))
+        algonaut_core::Address::from_str(text)
+            .map(|address| Self(address.0))
+            .map_err(|_| Error::InvalidAddress("not a valid Algorand address string"))
     }
 }
 
-/// The last four bytes of SHA-512/256 of the address bytes.
-fn checksum(bytes: &[u8; ADDRESS_LEN]) -> [u8; CHECKSUM_LEN] {
-    let digest = Sha512_256::digest(bytes);
-    let mut out = [0u8; CHECKSUM_LEN];
-    out.copy_from_slice(&digest[digest.len() - CHECKSUM_LEN..]);
-    out
-}
-
-impl fmt::Display for Address {
+impl fmt::Display for AlgorandAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut raw = Vec::with_capacity(ADDRESS_LEN + CHECKSUM_LEN);
-        raw.extend_from_slice(&self.0);
-        raw.extend_from_slice(&checksum(&self.0));
-        f.write_str(&data_encoding::BASE32_NOPAD.encode(&raw))
+        fmt::Display::fmt(&algonaut_core::Address::new(self.0), f)
     }
 }
 
-impl fmt::Debug for Address {
+impl fmt::Debug for AlgorandAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Address({self})")
+        write!(f, "AlgorandAddress({self})")
     }
 }
 
-impl FromStr for Address {
+impl FromStr for AlgorandAddress {
     type Err = Error;
 
     fn from_str(text: &str) -> Result<Self, Error> {
@@ -97,13 +67,13 @@ impl FromStr for Address {
 /// The chain stores only its address (a hash of these parameters), so whoever checks a signature
 /// against a multisig must be told the parameters and checks them against the address.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct MultisigAccount {
+pub struct AlgorandMultisigAccount {
     version: u8,
     threshold: u8,
     keys: Vec<[u8; 32]>,
 }
 
-impl MultisigAccount {
+impl AlgorandMultisigAccount {
     /// The only multisig version Algorand defines.
     pub const VERSION: u8 = 1;
 
@@ -150,16 +120,16 @@ impl MultisigAccount {
     }
 
     /// The account's address: SHA-512/256 of `"MultisigAddr" | version | threshold | keys`.
-    pub fn address(&self) -> Address {
-        let mut hasher = Sha512_256::new();
-        hasher.update(MULTISIG_PREFIX);
-        hasher.update([self.version, self.threshold]);
-        for key in &self.keys {
-            hasher.update(key);
-        }
-        let digest = hasher.finalize();
-        let mut bytes = [0u8; ADDRESS_LEN];
-        bytes.copy_from_slice(&digest);
-        Address(bytes)
+    pub fn address(&self) -> AlgorandAddress {
+        let multisig = algonaut_core::MultisigAddress {
+            version: self.version,
+            threshold: self.threshold,
+            public_keys: self
+                .keys
+                .iter()
+                .map(|key| algonaut_crypto::Ed25519PublicKey(*key))
+                .collect(),
+        };
+        AlgorandAddress(multisig.address().0)
     }
 }

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, RwLock};
 
-use crate::address::{Address, MultisigAccount};
+use crate::address::{AlgorandAddress, AlgorandMultisigAccount};
 use crate::key::TypedPublicKey;
 
 /// An address's rekey state, as the chain records it.
@@ -22,10 +22,10 @@ pub enum AuthState {
     /// The address is rekeyed to `auth_addr`, whose key signs for it instead.
     RekeyedTo {
         /// The authorised address (`auth-addr`).
-        auth_addr: Address,
+        auth_addr: AlgorandAddress,
         /// The multisig account behind `auth_addr`, if the caller knows it. The chain stores only
         /// the multisig's address, so this comes from whoever set up the rekey.
-        multisig: Option<MultisigAccount>,
+        multisig: Option<AlgorandMultisigAccount>,
     },
 }
 
@@ -42,7 +42,7 @@ pub struct AuthSnapshot {
 impl AuthSnapshot {
     /// The snapshot with the multisig account behind its `auth-addr` filled in. Has no effect on a
     /// snapshot of an address that isn't rekeyed.
-    pub fn with_multisig(mut self, account: MultisigAccount) -> Self {
+    pub fn with_multisig(mut self, account: AlgorandMultisigAccount) -> Self {
         if let AuthState::RekeyedTo { multisig, .. } = &mut self.state {
             *multisig = Some(account);
         }
@@ -54,13 +54,13 @@ impl AuthSnapshot {
 /// caller keeps current), because rules run on hot paths such as transaction admission.
 pub trait AuthStates: Send + Sync {
     /// The latest snapshot for `address`, or `None` if none is held.
-    fn snapshot(&self, address: &Address) -> Option<AuthSnapshot>;
+    fn snapshot(&self, address: &AlgorandAddress) -> Option<AuthSnapshot>;
 }
 
 /// An [`AuthStates`] held in memory, filled by the caller.
 #[derive(Debug, Default)]
 pub struct MemoryAuthStates {
-    states: RwLock<HashMap<Address, AuthSnapshot>>,
+    states: RwLock<HashMap<AlgorandAddress, AuthSnapshot>>,
 }
 
 impl MemoryAuthStates {
@@ -71,7 +71,7 @@ impl MemoryAuthStates {
 
     /// Records `snapshot` for `address`, replacing any older one. A snapshot read at an earlier
     /// round than the one held is ignored, so out-of-order refreshes can't roll the state back.
-    pub fn insert(&self, address: Address, snapshot: AuthSnapshot) {
+    pub fn insert(&self, address: AlgorandAddress, snapshot: AuthSnapshot) {
         let mut states = self.states.write().expect("auth state lock poisoned");
         match states.get(&address) {
             Some(held) if held.round > snapshot.round => {}
@@ -82,7 +82,7 @@ impl MemoryAuthStates {
     }
 
     /// Forgets `address`.
-    pub fn remove(&self, address: &Address) {
+    pub fn remove(&self, address: &AlgorandAddress) {
         self.states
             .write()
             .expect("auth state lock poisoned")
@@ -96,7 +96,7 @@ impl MemoryAuthStates {
 }
 
 impl AuthStates for MemoryAuthStates {
-    fn snapshot(&self, address: &Address) -> Option<AuthSnapshot> {
+    fn snapshot(&self, address: &AlgorandAddress) -> Option<AuthSnapshot> {
         self.states
             .read()
             .expect("auth state lock poisoned")
@@ -190,7 +190,7 @@ pub enum Decision {
 /// paths such as transaction admission.
 pub trait AddressAuthority: Send + Sync {
     /// Decides whether `signer` may sign for `address`.
-    fn decide(&self, address: &Address, signer: &TypedPublicKey) -> Decision;
+    fn decide(&self, address: &AlgorandAddress, signer: &TypedPublicKey) -> Decision;
 }
 
 /// Accepts the address's own Ed25519 key while the address isn't rekeyed, and refuses it once it
@@ -208,8 +208,8 @@ impl OwnKey {
 }
 
 impl AddressAuthority for OwnKey {
-    fn decide(&self, address: &Address, signer: &TypedPublicKey) -> Decision {
-        if Address::of_key(signer) != Some(*address) {
+    fn decide(&self, address: &AlgorandAddress, signer: &TypedPublicKey) -> Decision {
+        if AlgorandAddress::of_key(signer) != Some(*address) {
             return Decision::Abstain;
         }
         match self.states.snapshot(address) {
@@ -248,7 +248,7 @@ impl AuthAddr {
 }
 
 impl AddressAuthority for AuthAddr {
-    fn decide(&self, address: &Address, signer: &TypedPublicKey) -> Decision {
+    fn decide(&self, address: &AlgorandAddress, signer: &TypedPublicKey) -> Decision {
         let Some(snapshot) = self.states.snapshot(address) else {
             return Decision::Abstain;
         };
@@ -324,7 +324,7 @@ impl Authorities {
 }
 
 impl AddressAuthority for Authorities {
-    fn decide(&self, address: &Address, signer: &TypedPublicKey) -> Decision {
+    fn decide(&self, address: &AlgorandAddress, signer: &TypedPublicKey) -> Decision {
         for rule in &self.rules {
             match rule.decide(address, signer) {
                 Decision::Abstain => continue,

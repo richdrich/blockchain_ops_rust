@@ -1,6 +1,6 @@
 //! Checking a signature against an address.
 
-use crate::address::Address;
+use crate::address::AlgorandAddress;
 use crate::authority::{AddressAuthority, Authorisation, Decision};
 use crate::error::VerifyError;
 use crate::key::TypedPublicKey;
@@ -13,7 +13,7 @@ use crate::signature::TypedSignature;
 /// Returns the rule that authorised the key and the round of the state it read, so the caller can
 /// bound how stale the authorisation may be.
 pub fn verify_for_address(
-    address: &Address,
+    address: &AlgorandAddress,
     message: &[u8],
     signer: &TypedPublicKey,
     signature: &TypedSignature,

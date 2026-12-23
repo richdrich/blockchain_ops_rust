@@ -1,7 +1,7 @@
 //! The in-memory snapshot store.
 
 use blockchain_address_auth::{
-    AuthSnapshot, AuthState, AuthStates, MemoryAuthStates, MultisigAccount,
+    AlgorandMultisigAccount, AuthSnapshot, AuthState, AuthStates, MemoryAuthStates,
 };
 
 use crate::support_keys::ed25519_address;
@@ -52,7 +52,7 @@ fn an_older_snapshot_does_not_roll_back_a_newer_one() {
 
 #[test]
 fn with_multisig_fills_in_a_rekeyed_snapshot_only() {
-    let account = MultisigAccount::new(1, 1, vec![*ed25519_address(3).as_bytes()]).unwrap();
+    let account = AlgorandMultisigAccount::new(1, 1, vec![*ed25519_address(3).as_bytes()]).unwrap();
     let filled = rekeyed(5).with_multisig(account.clone());
     assert_eq!(
         filled.state,

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use blockchain_address_auth::{
-    Address, AddressAuthority, AuthRule, AuthSnapshot, AuthState, Authorities, Decision,
+    AddressAuthority, AlgorandAddress, AuthRule, AuthSnapshot, AuthState, Authorities, Decision,
     DenyReason, MemoryAuthStates, TypedPublicKey, VerifyError, verify_for_address,
 };
 
@@ -67,7 +67,7 @@ struct Counting {
 }
 
 impl AddressAuthority for Counting {
-    fn decide(&self, _address: &Address, _signer: &TypedPublicKey) -> Decision {
+    fn decide(&self, _address: &AlgorandAddress, _signer: &TypedPublicKey) -> Decision {
         self.asked.fetch_add(1, Ordering::SeqCst);
         Decision::Abstain
     }

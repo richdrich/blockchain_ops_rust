@@ -1,7 +1,7 @@
 //! `AlgoOps::auth_state_from`: reading an account's `auth-addr` field. No node needed.
 
 use algo_ops::AlgoOps;
-use algo_ops::blockchain_address_auth::{Address, AuthState};
+use algo_ops::blockchain_address_auth::{AlgorandAddress, AuthState};
 
 const ADDRESS: &str = "P577PSTDICQ6PQFBR5YMDMJ2YVK7LT5V4GOPNVDLCEDJIL7XGRWC5BRFWA";
 
@@ -22,7 +22,7 @@ fn an_auth_addr_means_rekeyed_to_it() {
     assert_eq!(
         AlgoOps::auth_state_from(Some(ADDRESS)).unwrap(),
         AuthState::RekeyedTo {
-            auth_addr: Address::parse(ADDRESS).unwrap(),
+            auth_addr: AlgorandAddress::parse(ADDRESS).unwrap(),
             multisig: None,
         }
     );

@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use blockchain_address_auth::{
-    Address, AddressAuthority, AuthRule, AuthSnapshot, AuthState, Authorisation, Authorities,
-    Decision, DenyReason, MemoryAuthStates, TypedPublicKey,
+    AddressAuthority, AlgorandAddress, AuthRule, AuthSnapshot, AuthState, Authorisation,
+    Authorities, Decision, DenyReason, MemoryAuthStates, TypedPublicKey,
 };
 
 use crate::support_keys::{ed25519_address, ed25519_key, p256_key};
@@ -16,14 +16,14 @@ struct DeviceList {
 }
 
 impl AddressAuthority for DeviceList {
-    fn decide(&self, address: &Address, signer: &TypedPublicKey) -> Decision {
+    fn decide(&self, address: &AlgorandAddress, signer: &TypedPublicKey) -> Decision {
         if self.devices.contains(signer) {
             return Decision::Allow(Authorisation {
                 rule: AuthRule::Application("device list".to_string()),
                 round: None,
             });
         }
-        if !self.devices.is_empty() && Address::of_key(signer) == Some(*address) {
+        if !self.devices.is_empty() && AlgorandAddress::of_key(signer) == Some(*address) {
             return Decision::Deny(DenyReason::Application(
                 "the address key is recovery-only once devices are linked".to_string(),
             ));
