@@ -14,14 +14,13 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use algo_ops::AlgoOps;
+use algo_ops::{AlgoOps, Signer};
 use anyhow::{Result, anyhow};
-use ed25519_dalek::SigningKey;
 use rustls::ClientConfig;
 use sw_identity_tls::client::{IdentityServerVerifier, client_config};
 use sw_identity_tls::{
     EndpointRecord, EndpointResolver, MembershipAuthority, Role, StaticMembership, bit_decoder,
-    default_provider, generate,
+    default_provider, generate_with_signer,
 };
 
 /// How to discover the permitted cluster nodes of an application: the local-state key/bit that marks a
@@ -113,7 +112,7 @@ pub fn resolve_nodes(algo: &AlgoOps, cfg: &DiscoveryConfig) -> Result<Vec<Discov
 /// and **pins the server to exactly `node_identity`** — the node must present a certificate bound to
 /// that Algorand identity (any other authentic node, or a forged certificate, is rejected). The pin is a
 /// single-entry [`StaticMembership`]; no membership cache or node call is involved.
-pub fn pinned_client_config(own: &SigningKey, node_identity: &str) -> Result<ClientConfig> {
+pub fn pinned_client_config(own: &dyn Signer, node_identity: &str) -> Result<ClientConfig> {
     let provider = default_provider();
     let authority: Arc<dyn MembershipAuthority> =
         Arc::new(StaticMembership::new().with(node_identity, Role::ClusterNode));
@@ -122,16 +121,14 @@ pub fn pinned_client_config(own: &SigningKey, node_identity: &str) -> Result<Cli
         provider,
         Role::ClusterNode,
     ));
-    let cert = generate(own).map_err(|e| anyhow!("mint client identity certificate: {e}"))?;
+    let cert =
+        generate_with_signer(own).map_err(|e| anyhow!("mint client identity certificate: {e}"))?;
     client_config(cert, verifier).map_err(|e| anyhow!("build client mutual-TLS config: {e}"))
 }
 
-/// This account's Ed25519 identity key, from its parent-chain seed — the identity the client's
-/// certificate is bound to (so a node running inbound-client mutual TLS authorizes it as a client).
-pub(crate) fn identity_key(algo: &AlgoOps) -> Result<SigningKey> {
-    let seed = algo.private_key_bytes()?;
-    let seed: [u8; 32] = seed
-        .try_into()
-        .map_err(|_| anyhow!("account seed must be 32 bytes for a TLS identity"))?;
-    Ok(SigningKey::from_bytes(&seed))
+/// This account's signer, whose key is the identity the client's certificate is bound to (so a node
+/// running inbound-client mutual TLS authorizes it as a client): the account's
+/// [`AlgoOps::signer`], from its passphrase or set with [`AlgoOps::with_signer`].
+pub(crate) fn identity_key(algo: &AlgoOps) -> Result<Arc<dyn Signer>> {
+    algo.signer()
 }
