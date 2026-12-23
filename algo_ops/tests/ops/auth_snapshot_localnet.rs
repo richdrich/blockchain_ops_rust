@@ -17,7 +17,7 @@ use crate::support::test_util::{self, ADDRESS_10MIL, PASSPHRASE_10MIL, localnet_
 
 const MESSAGE: &[u8] = b"a message signed for the address";
 
-fn funder() -> AlgoOps {
+pub(crate) fn funder() -> AlgoOps {
     test_util::assert_localnet_available();
     setup_localnet::ensure_localnet_accounts_funded(&localnet_config(), &[ADDRESS_10MIL])
         .expect("Failed to fund the localnet funder; install algokit and start localnet");
@@ -25,7 +25,7 @@ fn funder() -> AlgoOps {
 }
 
 /// A new account, funded with 1 Algo so it can pay a rekey transaction's fee.
-fn funded_account(funder: &AlgoOps) -> Account {
+pub(crate) fn funded_account(funder: &AlgoOps) -> Account {
     let account = Account::generate();
     funder
         .send_algo(&account.address().to_string(), 1.0)
@@ -34,7 +34,7 @@ fn funded_account(funder: &AlgoOps) -> Account {
 }
 
 /// Rekeys `account` to `auth_addr`, with a zero payment to itself, and waits for it to confirm.
-fn rekey(account: &Account, auth_addr: &AlgorandAddress) {
+pub(crate) fn rekey(account: &Account, auth_addr: &AlgorandAddress) {
     let ops = AlgoOps::new_for_algorand(None, None, Some(localnet_config()));
     let client = ops.algod_client().unwrap();
     let params = ops.algod_call(|| client.suggested_params()).unwrap();
@@ -57,7 +57,7 @@ fn key_of(account: &Account) -> TypedPublicKey {
     TypedPublicKey::ed25519(account.address().0).unwrap()
 }
 
-fn address_of(account: &Account) -> AlgorandAddress {
+pub(crate) fn address_of(account: &Account) -> AlgorandAddress {
     AlgorandAddress::from_bytes(account.address().0)
 }
 

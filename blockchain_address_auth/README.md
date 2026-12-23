@@ -14,7 +14,7 @@ This crate makes the check in two steps:
 
 `verify_for_address` does both, and returns which rule allowed the key and the round of the state it read.
 
-Nothing here reads the chain. Rules read snapshots from an `AuthStates` cache the caller keeps current (`MemoryAuthStates` is provided), so the check is in-memory work, fit for hot paths such as transaction admission. `MemoryAuthStates` snapshots expire after a set age, so a caller that stops reaching the chain refuses keys rather than trusting a stale state. `algo_ops`'s `AlgoOps::auth_snapshot` reads a snapshot from algod.
+Nothing here reads the chain. Rules read snapshots from an `AuthStates` cache the caller keeps current (`MemoryAuthStates` is provided), so the check is in-memory work, fit for hot paths such as transaction admission. `MemoryAuthStates` snapshots expire after a set age, so a caller that stops reaching the chain refuses keys rather than trusting a stale state. `algo_ops`'s `AlgoOps::auth_snapshot` reads a snapshot from algod, and its `AuthStateScan` keeps a `MemoryAuthStates` current for every account opted into an application (a full scan, then incremental refreshes that catch rekeys).
 
 ## Schemes
 

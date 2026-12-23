@@ -7,6 +7,9 @@
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "auth_state_scan/auth_state_scan.rs"]
+mod auth_state_scan;
+
 #[path = "ops/account_balance.rs"]
 mod account_balance;
 #[path = "ops/address_derivation.rs"]
@@ -31,6 +34,8 @@ mod daily_budget;
 mod error_classification;
 #[path = "ops/fetch_opted_in_accounts_cached.rs"]
 mod fetch_opted_in_accounts_cached;
+#[path = "ops/fetch_opted_in_accounts_cached_watching_rekeys.rs"]
+mod fetch_opted_in_accounts_cached_watching_rekeys;
 #[path = "ops/fetch_transactions_cached.rs"]
 mod fetch_transactions_cached;
 #[path = "ops/find_transaction_by_note_and_sender.rs"]

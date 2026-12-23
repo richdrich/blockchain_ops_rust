@@ -18,7 +18,7 @@ use std::time::Duration;
 // A minimal TEAL v8 app: bare create; opt-in writes local `m = 1`; close-out and no-op approve;
 // update/delete are creator-only. Clear state always approves. Enough to enumerate opt-ins and to
 // exercise an opt-out (close-out) removing an account from the scan.
-const OPTIN_APPROVAL: &str = r#"#pragma version 8
+pub(crate) const OPTIN_APPROVAL: &str = r#"#pragma version 8
 txn ApplicationID
 int 0
 ==
@@ -63,13 +63,13 @@ int 1
 return
 "#;
 
-const OPTIN_CLEAR: &str = r#"#pragma version 8
+pub(crate) const OPTIN_CLEAR: &str = r#"#pragma version 8
 int 1
 return
 "#;
 
 // One uint of local state (the `m` membership flag), no global state.
-const OPTIN_ARC56: &str =
+pub(crate) const OPTIN_ARC56: &str =
     r#"{"state":{"schema":{"global":{"ints":0,"bytes":0},"local":{"ints":1,"bytes":0}}}}"#;
 
 fn ops_for(addr: &str, mnem: &str) -> AlgoOps {

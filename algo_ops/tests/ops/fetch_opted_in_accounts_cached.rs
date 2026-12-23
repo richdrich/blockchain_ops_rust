@@ -77,6 +77,7 @@ fn acct(address: &str, key: &str, value: &str) -> ScannedAccount {
     ScannedAccount {
         address: address.to_string(),
         local_state: vec![(key.to_string(), value.to_string())],
+        auth_addr: None,
     }
 }
 

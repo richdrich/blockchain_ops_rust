@@ -127,6 +127,36 @@ fn an_older_snapshot_does_not_roll_back_a_newer_one() {
 }
 
 #[test]
+fn replace_all_forgets_the_rest_and_keeps_a_newer_snapshot() {
+    let states = MemoryAuthStates::new(Duration::from_secs(3600));
+    let (kept, newer, dropped, added) = (
+        ed25519_address(1),
+        ed25519_address(2),
+        ed25519_address(3),
+        ed25519_address(4),
+    );
+    let not_rekeyed = |round| AuthSnapshot {
+        state: AuthState::NotRekeyed,
+        round,
+    };
+    states.insert(kept, not_rekeyed(10));
+    states.insert(newer, rekeyed(30));
+    states.insert(dropped, not_rekeyed(10));
+
+    states.replace_all([
+        (kept, rekeyed(20)),
+        (newer, not_rekeyed(20)),
+        (added, not_rekeyed(20)),
+    ]);
+
+    assert_eq!(states.snapshot(&kept), Some(rekeyed(20)));
+    assert_eq!(states.snapshot(&newer), Some(rekeyed(30)));
+    assert_eq!(states.snapshot(&dropped), None);
+    assert_eq!(states.snapshot(&added), Some(not_rekeyed(20)));
+    assert_eq!(states.len(), 3);
+}
+
+#[test]
 fn with_multisig_fills_in_a_rekeyed_snapshot_only() {
     let account = AlgorandMultisigAccount::new(1, 1, vec![*ed25519_address(3).as_bytes()]).unwrap();
     let filled = rekeyed(5).with_multisig(account.clone());
