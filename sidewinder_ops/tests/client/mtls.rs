@@ -169,3 +169,29 @@ fn connect_pinned_rejects_a_mismatched_node_identity() {
         "a node whose identity does not match the pinned one is rejected at the handshake"
     );
 }
+
+#[test]
+fn a_client_signing_through_a_signer_reaches_the_node() {
+    use std::sync::Arc;
+
+    use algo_ops::PassphraseSigner;
+
+    // no passphrase: the identity comes only from the signer the account was given.
+    let signer = PassphraseSigner::from_seed([202u8; 32]);
+    let client_addr = signer.address().to_string();
+    let algo = AlgoOps::new_for_algorand(None, None, None)
+        .with_signer(Arc::new(signer))
+        .expect("an Ed25519 signer names its account");
+    assert_eq!(algo.passphrase, None);
+
+    let node_key = SigningKey::from_bytes(&[200u8; 32]);
+    let node_addr = identity_address(&node_key);
+    let node = TlsMockNode::start(&node_key, vec![client_addr]);
+    let target = discovered(node.addr(), node_addr);
+
+    let client = SidewinderClient::connect(algo, &target).expect("connect over mutual TLS");
+    assert!(
+        client.health().expect("health over mutual TLS"),
+        "the node authorizes the client by its signer's identity"
+    );
+}

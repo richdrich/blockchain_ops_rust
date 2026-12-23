@@ -579,17 +579,6 @@ struct PreparedScanFilter {
     app_id: Option<algonaut::core::AppId>,
 }
 
-/// Minimal key provider trait analogous to the Kotlin IKeyProvider interface.
-pub trait KeyProvider: Send + Sync {
-    fn get_id(&self) -> Option<String> {
-        None
-    }
-    fn get_private_key(&self) -> Option<String> {
-        None
-    }
-    fn save_private_key_object(&self, _address: &str, _passphrase: &str) {}
-}
-
 /// Which kind of request a retried call makes. It decides which HTTP statuses are retried and
 /// names the operation in warnings and errors, so an indexer failure is not reported as algod's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

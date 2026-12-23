@@ -17,9 +17,9 @@ pub use error::AlgoError;
 pub use ops::{
     AccountScanCache, AccountScanPage, AlgoAccountFunds, AlgoChainConfig, AlgoOps,
     AlgoSuggestedParams, AppArg, CallKind, ChangedAddressesPage, ConfirmedTxn, DailyBudgetConfig,
-    DailyBudgetState, KeyProvider, QueryMode, RateLimitConfig, RateLimitMode, ScannedAccount,
-    ScannedTxn, TransactionGroupBuilder, TxnScanCache, TxnScanFilter, TxnScanPage,
-    address_to_byte_key, byte_key_to_address,
+    DailyBudgetState, QueryMode, RateLimitConfig, RateLimitMode, ScannedAccount, ScannedTxn,
+    TransactionGroupBuilder, TxnScanCache, TxnScanFilter, TxnScanPage, address_to_byte_key,
+    byte_key_to_address,
 };
 pub use signer::{PassphraseSigner, Signer, TxnAuthorization};
 

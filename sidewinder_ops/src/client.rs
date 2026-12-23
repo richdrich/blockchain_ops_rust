@@ -270,7 +270,7 @@ impl SidewinderClient {
             ));
         };
         let own = identity_key(&algo)?;
-        let tls = pinned_client_config(&own, node_identity)?;
+        let tls = pinned_client_config(own.as_ref(), node_identity)?;
         // `config.base_url` names the first native address for display; requests use the address list.
         let mut client = Self::mtls(algo, format!("https://{first}"), Arc::new(tls));
         client.node_addrs = Some(native);
@@ -308,7 +308,7 @@ impl SidewinderClient {
         node_identity: &str,
     ) -> Result<Self> {
         let own = identity_key(&algo)?;
-        let tls = pinned_client_config(&own, node_identity)?;
+        let tls = pinned_client_config(own.as_ref(), node_identity)?;
         Ok(Self::mtls(algo, base_url, Arc::new(tls)))
     }
 
