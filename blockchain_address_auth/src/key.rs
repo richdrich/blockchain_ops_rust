@@ -4,8 +4,12 @@
 // import covers both schemes.
 use ed25519_dalek::Verifier as _;
 
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
 use crate::error::{Error, VerifyError};
-use crate::scheme::SigScheme;
+use crate::scheme::{RegisteredScheme, SigScheme};
 use crate::signature::TypedSignature;
 use crate::wire;
 
@@ -13,13 +17,54 @@ use crate::wire;
 ///
 /// The bytes are validated and held in one canonical encoding per scheme (32 bytes for Ed25519, a
 /// compressed 33-byte SEC1 point for P-256), so two equal keys compare equal however they arrived.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A key for a registered scheme comes from its [`Schemes`](crate::Schemes) and carries the
+/// scheme's implementation, so it verifies wherever it goes.
+#[derive(Clone)]
 pub struct TypedPublicKey {
     scheme: SigScheme,
     bytes: Vec<u8>,
+    registered: Option<Arc<dyn RegisteredScheme>>,
+}
+
+impl PartialEq for TypedPublicKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.scheme == other.scheme && self.bytes == other.bytes
+    }
+}
+
+impl Eq for TypedPublicKey {}
+
+impl Hash for TypedPublicKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.scheme.hash(state);
+        self.bytes.hash(state);
+    }
+}
+
+impl fmt::Debug for TypedPublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedPublicKey")
+            .field("scheme", &self.scheme)
+            .field("bytes", &self.bytes)
+            .finish()
+    }
 }
 
 impl TypedPublicKey {
+    /// A key for the registered scheme `scheme` from its encoded bytes, checked and made canonical
+    /// by the scheme. [`Schemes`](crate::Schemes) builds these.
+    pub(crate) fn registered(
+        scheme: Arc<dyn RegisteredScheme>,
+        bytes: &[u8],
+    ) -> Result<Self, Error> {
+        let canonical = scheme.canonical_key(bytes)?;
+        Ok(Self {
+            scheme: scheme.scheme(),
+            bytes: canonical,
+            registered: Some(scheme),
+        })
+    }
+
     /// An Ed25519 key from its 32 bytes. Refused if they aren't a valid curve point.
     pub fn ed25519(bytes: [u8; 32]) -> Result<Self, Error> {
         ed25519_dalek::VerifyingKey::from_bytes(&bytes).map_err(|_| Error::InvalidKey {
@@ -29,6 +74,7 @@ impl TypedPublicKey {
         Ok(Self {
             scheme: SigScheme::Ed25519,
             bytes: bytes.to_vec(),
+            registered: None,
         })
     }
 
@@ -43,11 +89,13 @@ impl TypedPublicKey {
         Ok(Self {
             scheme: SigScheme::EcdsaP256Sha256,
             bytes: key.to_encoded_point(true).as_bytes().to_vec(),
+            registered: None,
         })
     }
 
     /// A key for `scheme` from its encoded bytes, as [`ed25519`](Self::ed25519) or
-    /// [`p256_sec1`](Self::p256_sec1) take them.
+    /// [`p256_sec1`](Self::p256_sec1) take them. A registered scheme's key needs its
+    /// [`Schemes`](crate::Schemes): here it is refused with [`Error::UnknownScheme`].
     pub fn new(scheme: SigScheme, bytes: &[u8]) -> Result<Self, Error> {
         match scheme {
             SigScheme::Ed25519 => {
@@ -58,6 +106,7 @@ impl TypedPublicKey {
                 Self::ed25519(array)
             }
             SigScheme::EcdsaP256Sha256 => Self::p256_sec1(bytes),
+            SigScheme::Registered { id, .. } => Err(Error::UnknownScheme(id)),
         }
     }
 
@@ -76,7 +125,7 @@ impl TypedPublicKey {
     pub fn ed25519_bytes(&self) -> Option<[u8; 32]> {
         match self.scheme {
             SigScheme::Ed25519 => self.bytes.as_slice().try_into().ok(),
-            SigScheme::EcdsaP256Sha256 => None,
+            SigScheme::EcdsaP256Sha256 | SigScheme::Registered { .. } => None,
         }
     }
 
@@ -110,6 +159,10 @@ impl TypedPublicKey {
                 key.verify(message, &sig)
                     .map_err(|_| VerifyError::BadSignature)
             }
+            SigScheme::Registered { .. } => match &self.registered {
+                Some(scheme) => scheme.verify(&self.bytes, message, signature.as_bytes()),
+                None => Err(VerifyError::BadSignature),
+            },
         }
     }
 

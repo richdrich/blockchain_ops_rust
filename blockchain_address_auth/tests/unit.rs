@@ -22,6 +22,8 @@ mod key_encoding;
 mod key_verify;
 #[path = "scheme/ids.rs"]
 mod scheme_ids;
+#[path = "schemes/registered.rs"]
+mod schemes_registered;
 #[path = "signature/encoding.rs"]
 mod signature_encoding;
 #[path = "verify/verify_for_address.rs"]

@@ -1,6 +1,6 @@
 [package]
 name = "blockchain_address_auth"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2024"
 description = "Check that a signature was made for an Algorand address by a key the address authorises, with any supported signature scheme: its own key, its rekeyed signer, a multisig member, or an application's rule."
 license = "MIT OR Apache-2.0"
@@ -17,6 +17,10 @@ autotests = false
 # serde support for the typed key and signature: each serialises as the base64 of
 # its binary form, so JSON records carry the scheme with the bytes.
 serde = ["dep:serde", "dep:base64"]
+# Test-only: signature schemes registered from outside the crate (`RegisteredScheme`,
+# `Schemes::with`), for tests that add a dummy scheme. Never enable it in production builds:
+# a scheme that verifiers need belongs in this crate. Flips the gated items to `pub`.
+test-support = ["dep:visibility"]
 
 [dependencies]
 # Ed25519 verification, and checking a 32-byte key is a valid curve point.
@@ -30,9 +34,11 @@ algonaut_core = "0.8.0"
 algonaut_crypto = "0.8.0"
 serde = { version = "1", optional = true }
 base64 = { version = "0.22", optional = true }
+# Only pulled in when `test-support` is enabled; flips gated items to `pub`.
+visibility = { version = "0.1", optional = true }
 
 [dev-dependencies]
-blockchain_address_auth = { path = ".", features = ["serde"] }
+blockchain_address_auth = { path = ".", features = ["serde", "test-support"] }
 serde_json = "1"
 
 [lints]

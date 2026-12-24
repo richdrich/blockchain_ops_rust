@@ -1,7 +1,7 @@
 //! Signatures that carry their signature scheme.
 
 use crate::error::Error;
-use crate::scheme::SigScheme;
+use crate::scheme::{RegisteredScheme, SigScheme};
 use crate::wire;
 
 /// A signature and the scheme it was made under.
@@ -16,8 +16,12 @@ pub struct TypedSignature {
 
 impl TypedSignature {
     /// A signature for `scheme` from its encoded bytes: 64 bytes for Ed25519, the fixed 64-byte
-    /// `r || s` form for ECDSA P-256.
+    /// `r || s` form for ECDSA P-256. A registered scheme's signature needs its
+    /// [`Schemes`](crate::Schemes): here it is refused with [`Error::UnknownScheme`].
     pub fn new(scheme: SigScheme, bytes: &[u8]) -> Result<Self, Error> {
+        if let SigScheme::Registered { id, .. } = scheme {
+            return Err(Error::UnknownScheme(id));
+        }
         if bytes.len() != scheme.signature_len() {
             return Err(Error::InvalidSignature {
                 scheme,
@@ -26,6 +30,16 @@ impl TypedSignature {
         }
         Ok(Self {
             scheme,
+            bytes: bytes.to_vec(),
+        })
+    }
+
+    /// A signature for the registered scheme `scheme`, its encoding checked by the scheme.
+    /// [`Schemes`](crate::Schemes) builds these.
+    pub(crate) fn registered(scheme: &dyn RegisteredScheme, bytes: &[u8]) -> Result<Self, Error> {
+        scheme.check_signature(bytes)?;
+        Ok(Self {
+            scheme: scheme.scheme(),
             bytes: bytes.to_vec(),
         })
     }
