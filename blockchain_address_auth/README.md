@@ -25,6 +25,12 @@ Nothing here reads the chain. Rules read snapshots from an `AuthStates` cache th
 
 Identifiers are the IANA TLS SignatureScheme codepoints. A scheme with no codepoint gets a documented private-use value when it's added.
 
+### Schemes from outside the crate
+
+An application can add a scheme without a change here: implement `RegisteredScheme` (its identifier and name, key and signature checks, and verification) and register it with `Schemes::new().with(Arc::new(scheme))`. Read keys and signatures through that `Schemes` (`key`, `signature`, `read_key`, `read_signature`, and the `_from_bytes` forms). The keys it builds carry the scheme's implementation, so `TypedPublicKey::verify` and `verify_for_address` handle them like any other. Without the registry, a registered scheme's identifier is unknown, as before.
+
+Use this to try a new algorithm or in tests. A scheme that more than one verifier needs (Bingle and Sidewinder, for example) belongs in this crate, so every verifier knows it.
+
 ## Encodings
 
 Typed keys and signatures share one binary form, `scheme:u16 | len:u16 | bytes` (big-endian), so a record can carry any scheme without a format change. With the `serde` feature, each serialises as the base64 of that form.

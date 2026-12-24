@@ -17,14 +17,21 @@ pub(crate) fn write(scheme: SigScheme, bytes: &[u8]) -> Vec<u8> {
 /// Reads one `scheme | len | bytes` from the front of `input`, returning the scheme, the bytes and
 /// how many bytes were read.
 pub(crate) fn read(input: &[u8]) -> Result<(SigScheme, &[u8], usize), Error> {
+    let (id, bytes, used) = read_id(input)?;
+    Ok((SigScheme::from_id(id)?, bytes, used))
+}
+
+/// Reads one `scheme | len | bytes` from the front of `input` as [`read`] does, leaving the scheme
+/// identifier for the caller to resolve.
+pub(crate) fn read_id(input: &[u8]) -> Result<(u16, &[u8], usize), Error> {
     if input.len() < 4 {
         return Err(Error::Truncated);
     }
-    let scheme = SigScheme::from_id(u16::from_be_bytes([input[0], input[1]]))?;
+    let id = u16::from_be_bytes([input[0], input[1]]);
     let len = usize::from(u16::from_be_bytes([input[2], input[3]]));
     let end = 4 + len;
     if input.len() < end {
         return Err(Error::Truncated);
     }
-    Ok((scheme, &input[4..end], end))
+    Ok((id, &input[4..end], end))
 }

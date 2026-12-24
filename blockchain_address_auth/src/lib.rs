@@ -27,7 +27,9 @@
 //!
 //! Modules:
 //!
-//! - [`scheme`] has the signature schemes and their identifiers.
+//! - [`scheme`] has the signature schemes and their identifiers, and [`RegisteredScheme`], for a
+//!   scheme implemented outside this crate.
+//! - [`schemes`] has [`Schemes`], the schemes a reader accepts: this crate's plus registered ones.
 //! - [`key`] and [`signature`] have typed public keys and signatures, with a binary form
 //!   (`scheme | length | bytes`) and, with the `serde` feature, a base64 serde form.
 //! - [`address`] has Algorand addresses and multisig accounts.
@@ -41,6 +43,7 @@ pub mod authority;
 pub mod error;
 pub mod key;
 pub mod scheme;
+pub mod schemes;
 pub mod signature;
 pub mod verify;
 
@@ -53,6 +56,7 @@ pub use authority::{
 };
 pub use error::{Error, VerifyError};
 pub use key::TypedPublicKey;
-pub use scheme::SigScheme;
+pub use scheme::{RegisteredScheme, SigScheme};
+pub use schemes::Schemes;
 pub use signature::TypedSignature;
 pub use verify::verify_for_address;
