@@ -1,4 +1,4 @@
-//! The schemes a reader accepts: this crate's, plus any registered from outside it.
+//! The schemes a reader accepts: this crate's, plus, in tests, any registered from outside it.
 
 use std::fmt;
 use std::sync::Arc;
@@ -9,13 +9,14 @@ use crate::scheme::{RegisteredScheme, SigScheme};
 use crate::signature::TypedSignature;
 use crate::wire;
 
-/// The signature schemes a reader accepts: every scheme this crate implements, plus the
-/// [`RegisteredScheme`]s added with [`Schemes::with`].
+/// The signature schemes a reader accepts: every scheme this crate implements, plus, in tests, the
+/// schemes added with `Schemes::with` (under the `test-support` feature).
 ///
-/// Read keys and signatures through it where a registered scheme may appear. The keys it builds
-/// carry their scheme's implementation, so they verify through [`TypedPublicKey::verify`] and
-/// [`verify_for_address`](crate::verify_for_address) like any other. Without registered schemes it
-/// reads exactly what [`TypedPublicKey::from_bytes`] and [`TypedSignature::from_bytes`] read.
+/// Production code reads keys and signatures through [`Schemes::new`], which reads exactly what
+/// [`TypedPublicKey::from_bytes`] and [`TypedSignature::from_bytes`] read. A test hands the same
+/// code a `Schemes` with a dummy scheme registered, to show it handles a new scheme with no other
+/// change. The keys it builds carry their scheme's implementation, so they verify through
+/// [`TypedPublicKey::verify`] and [`verify_for_address`](crate::verify_for_address) like any other.
 #[derive(Clone, Default)]
 pub struct Schemes {
     registered: Vec<Arc<dyn RegisteredScheme>>,
@@ -36,12 +37,13 @@ impl Schemes {
         Self::default()
     }
 
-    /// These schemes and `scheme`.
+    /// These schemes and `scheme`. Test-only: under the `test-support` feature.
     ///
     /// # Panics
     ///
     /// If `scheme` doesn't describe itself as [`SigScheme::Registered`], or its identifier is one
     /// these schemes already have. Registration is set up once, so this is a programming error.
+    #[cfg(feature = "test-support")]
     pub fn with(mut self, scheme: Arc<dyn RegisteredScheme>) -> Self {
         let id = match scheme.scheme() {
             SigScheme::Registered { id, .. } => id,

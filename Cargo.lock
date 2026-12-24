@@ -568,6 +568,7 @@ dependencies = [
  "p256",
  "serde",
  "serde_json",
+ "visibility",
 ]
 
 [[package]]

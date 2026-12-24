@@ -18,8 +18,10 @@ pub enum SigScheme {
     /// keys are SEC1 points, held compressed (33 bytes); signatures are the fixed 64-byte `r || s`
     /// form. The message is hashed with SHA-256 as part of verification.
     EcdsaP256Sha256,
-    /// A scheme implemented outside this crate by a [`RegisteredScheme`], and known only to the
-    /// [`Schemes`](crate::Schemes) it was registered with. [`SigScheme::from_id`] doesn't return it.
+    /// A test-only scheme implemented outside this crate (`RegisteredScheme`, under the
+    /// `test-support` feature), and known only to the [`Schemes`](crate::Schemes) it was
+    /// registered with. [`SigScheme::from_id`] doesn't return it, and without `test-support` no key
+    /// or signature can be built for it.
     Registered {
         /// The scheme's identifier.
         id: u16,
@@ -62,7 +64,7 @@ impl SigScheme {
     }
 
     /// The length of a signature in this scheme's encoding, in bytes. `0` for a registered scheme,
-    /// whose [`RegisteredScheme::check_signature`] checks the encoding instead.
+    /// which checks its own encoding.
     pub const fn signature_len(self) -> usize {
         match self {
             SigScheme::Ed25519 => 64,
@@ -78,14 +80,17 @@ impl fmt::Display for SigScheme {
     }
 }
 
-/// A signature scheme implemented outside this crate, for an application to try a new algorithm,
-/// or for a test, without a change here. Register it with [`Schemes::with`](crate::Schemes::with);
-/// the keys and signatures that registry builds then verify through it everywhere a
-/// [`TypedPublicKey`](crate::TypedPublicKey) does, [`verify_for_address`](crate::verify_for_address)
-/// included.
+/// A signature scheme implemented outside this crate, for tests only (public under the
+/// `test-support` feature): a test adds a dummy scheme to show that code reading keys and
+/// signatures through [`Schemes`](crate::Schemes) handles a new scheme with no other change.
+/// Register it with `Schemes::with`; the keys and signatures that registry builds then verify
+/// through it everywhere a [`TypedPublicKey`](crate::TypedPublicKey) does,
+/// [`verify_for_address`](crate::verify_for_address) included.
 ///
-/// A scheme that Bingle and Sidewinder both need belongs in this crate, so every verifier knows it.
-pub trait RegisteredScheme: Send + Sync + fmt::Debug {
+/// A production scheme belongs in this crate, as a [`SigScheme`] variant, so every verifier
+/// (Bingle, Sidewinder, the relays) knows it.
+#[cfg_attr(feature = "test-support", visibility::make(pub))]
+pub(crate) trait RegisteredScheme: Send + Sync + fmt::Debug {
     /// The scheme's identifier and name, as [`SigScheme::Registered`]. The identifier must not be
     /// one this crate implements.
     fn scheme(&self) -> SigScheme;

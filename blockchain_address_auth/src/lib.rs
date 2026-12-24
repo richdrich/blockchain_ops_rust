@@ -27,9 +27,10 @@
 //!
 //! Modules:
 //!
-//! - [`scheme`] has the signature schemes and their identifiers, and [`RegisteredScheme`], for a
-//!   scheme implemented outside this crate.
-//! - [`schemes`] has [`Schemes`], the schemes a reader accepts: this crate's plus registered ones.
+//! - [`scheme`] has the signature schemes and their identifiers, and, under the test-only
+//!   `test-support` feature, `RegisteredScheme`, for a dummy scheme a test adds from outside.
+//! - [`schemes`] has [`Schemes`], the schemes a reader accepts: this crate's, plus registered ones
+//!   in tests.
 //! - [`key`] and [`signature`] have typed public keys and signatures, with a binary form
 //!   (`scheme | length | bytes`) and, with the `serde` feature, a base64 serde form.
 //! - [`address`] has Algorand addresses and multisig accounts.
@@ -56,7 +57,9 @@ pub use authority::{
 };
 pub use error::{Error, VerifyError};
 pub use key::TypedPublicKey;
-pub use scheme::{RegisteredScheme, SigScheme};
+#[cfg(feature = "test-support")]
+pub use scheme::RegisteredScheme;
+pub use scheme::SigScheme;
 pub use schemes::Schemes;
 pub use signature::TypedSignature;
 pub use verify::verify_for_address;

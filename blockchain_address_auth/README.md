@@ -25,11 +25,11 @@ Nothing here reads the chain. Rules read snapshots from an `AuthStates` cache th
 
 Identifiers are the IANA TLS SignatureScheme codepoints. A scheme with no codepoint gets a documented private-use value when it's added.
 
-### Schemes from outside the crate
+### Adding a scheme
 
-An application can add a scheme without a change here: implement `RegisteredScheme` (its identifier and name, key and signature checks, and verification) and register it with `Schemes::new().with(Arc::new(scheme))`. Read keys and signatures through that `Schemes` (`key`, `signature`, `read_key`, `read_signature`, and the `_from_bytes` forms). The keys it builds carry the scheme's implementation, so `TypedPublicKey::verify` and `verify_for_address` handle them like any other. Without the registry, a registered scheme's identifier is unknown, as before.
+A new scheme is added here, as a `SigScheme` variant with its implementation, so every verifier (Bingle, Sidewinder, the relays) knows it. The enum is `#[non_exhaustive]`, so that's not a breaking change.
 
-Use this to try a new algorithm or in tests. A scheme that more than one verifier needs (Bingle and Sidewinder, for example) belongs in this crate, so every verifier knows it.
+Code that reads typed keys and signatures can show it handles a new scheme with no other change: read them through `Schemes` (`key`, `signature`, `read_key`, `read_signature`, and the `_from_bytes` forms), which in production is `Schemes::new()`, this crate's schemes only. Under the test-only `test-support` feature, a test implements `RegisteredScheme` for a dummy scheme and passes the same code `Schemes::new().with(Arc::new(dummy))`. The keys that registry builds carry the scheme's implementation, so `TypedPublicKey::verify` and `verify_for_address` handle them like any other. Without the registry, the dummy scheme's identifier is unknown. Enable `test-support` only in dev-dependencies.
 
 ## Encodings
 
